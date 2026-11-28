@@ -30,10 +30,26 @@ def test_description_covers_departure_from_the_request():
     assert "함께 받은 계획이 있으면 그 계획까지" in d
     for cause in ("찾는 자료가 없음", "파일이 열리지 않음", "권한이 없음", "필요한 도구가 없음"):
         assert cause in d
-    assert "다른 방법·자료·결과물" in d
+    # 「다른 방법」은 요청이 정한 방법을 바꾸는 것만 — 같은 결과를 내는 다른 도구는 묻지 않는다
+    # (COMPLETE 워크아이템이 괜히 멈추지 않게).
+    assert "요청이 정한 방법을 바꾸거나 요청과 다른 자료·결과물" in d
+    assert "다른 방법·자료·결과물" not in d
     assert "다른 것으로 대신하지 말고" in d
-    # 작은 다듬기는 묻지 않는다(정상 작업에서 괜히 멈추지 않게).
-    assert "작은 다듬기(검색어 바꾸기, 단계 나누기·합치기)는 묻지 않고 해도 된다" in d
+    assert ("작은 다듬기(검색어 바꾸기, 단계 나누기·합치기, 같은 결과를 내는 다른 도구 쓰기)는 "
+            "묻지 않고 해도 된다") in d
+
+
+def test_skill_that_decides_the_situation_wins():
+    """스킬이 그 상황을 정해 둔 경우(묻지 않기·건너뛰기·채팅으로 답하기)는 스킬을 따른다.
+
+    bpmn 13-identified-process: 흐름 변경 요청은 request_human_input 없이 채팅으로 답한다.
+    bpmn 12-deepagents-execution: 멈춤은 정확히 2곳. bsc: 도구가 없으면 그 단계를 건너뛴다.
+    """
+    d = ask_user.description
+    rule = "로딩된 스킬이 그 상황의 처리(묻지 않기·건너뛰기·채팅으로 답하기)를 정해 두었으면 스킬을 따른다"
+    assert rule in d
+    # 막혀서 묻는 문단 안에 있다(다음 문단인 일반 options 규칙보다 앞).
+    assert d.index("요청받은 대로 할 수 없을 때도") < d.index(rule) < d.index("정해진 선택지 중 고르게 하는 질문이면")
 
 
 def test_departure_question_requires_context_and_options():
@@ -52,16 +68,28 @@ def test_skill_question_format_still_wins():
     assert rule in d
     # 「단, …」 예외가 새 문장 뒤에 와서 새 문장까지 함께 걸린다.
     assert d.index(rule) > d.index("요청받은 대로 할 수 없을 때도")
-    # 막혀서 물을 때의 options 규칙은 스킬 질문(초안 승인 = 승인/반려 + 자유 수정 패널)에 번지지 않는다.
-    assert "스킬이 options 를 쓰라고 하지 않았으면 options 를 채우지 않는다" in d
-    assert d.index("스킬이 정한 질문(초안 승인·후보 선택 등)") > d.index("options 에 고를 수 있는 길")
+    # 막혀서 물을 때의 options 규칙은 스킬이 형식을 정한 질문(초안 승인 = 승인/반려 + 자유 수정 패널)에
+    # 번지지 않는다.
+    exempt = ("막혀서 물을 때의 「options 2~3가지를 반드시 채운다」는 스킬이 question 형식을 정해 둔 질문"
+              "(bpmn-process-generation-skill 의 초안 승인·후보 선택 등)에는 적용하지 않는다")
+    assert exempt in d
+    assert d.index(exempt) > d.index("options 에 고를 수 있는 길")
+
+
+def test_choices_still_go_to_options():
+    """일반 규칙(정해진 선택지 → options)은 그대로다 — bsc 진입 모드 같은 선택 질문의 options 를 빼지 않는다."""
+    d = ask_user.description
+    assert "정해진 선택지 중 고르게 하는 질문이면 options 파라미터를 채워라" in d
+    # 예외는 막혀서 물을 때의 규칙에만 걸린다 — options 를 비우라는 일반 금지는 없다.
+    assert "options 를 채우지 않는다" not in d
+    assert "options 를 쓰라고 하지 않았으면" not in d
 
 
 def test_description_does_not_fix_a_question_wording():
     """질문 문구를 정해 두면 같은 질문 억제(is_duplicate_hitl_request)에 정상 재질문이 걸린다."""
     d = ask_user.description
     assert "question 에는" not in d
-    assert "「" not in d
+    assert "?」" not in d and '?"' not in d
 
 
 # --- 2. 재시도 규칙 -------------------------------------------------------------
@@ -70,7 +98,7 @@ def test_retry_rule_keeps_retrying_then_asks_without_substituting():
     r = agent_mod._MCP_RETRY_RULES
     assert "인자를 고쳐 즉시 다시 호출한다" in r
     assert "실패를 그대로 사용자에게 보고하고 멈추지 말 것" in r
-    assert "요청을 요청받은 대로 할 수 없게 되면, 다른 방법·자료·결과물로 대신하지 말고" in r
+    assert "요청을 요청받은 대로 할 수 없게 되면, 요청이 정한 방법을 바꾸거나 다른 자료·결과물로 대신하지 말고" in r
     assert "어떻게 할지 묻는다" in r
     # 같은 프롬프트가 묻는 도구 없는 DRAFT 에도 실린다 — 이름을 적지 않는다.
     assert "request_human_input" not in r
@@ -141,7 +169,7 @@ async def test_draft_prompt_names_no_missing_tool(env):
     assert "request_human_input" not in tools
     assert "request_human_input" not in system
     # 규칙 자체(대신하지 않기)는 그대로 실린다.
-    assert "다른 방법·자료·결과물로 대신하지 말고" in system
+    assert "요청이 정한 방법을 바꾸거나 다른 자료·결과물로 대신하지 말고" in system
 
 
 # --- 3. 할 일 목록 스위치(기본 꺼짐) -----------------------------------------------
