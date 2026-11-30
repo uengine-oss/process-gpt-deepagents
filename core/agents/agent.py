@@ -160,8 +160,13 @@ _MCP_RETRY_RULES = (
     "- **MCP 도구 호출이 에러(ToolException 등)로 실패하면, 그 에러 메시지를 읽고 원인(잘못된 domain 문법, "
     "날짜/시간 형식 등)을 스스로 진단해 인자를 고쳐 즉시 다시 호출한다.** 같은 인자로 무의미하게 반복하지 말고, "
     "에러 내용에 맞춰 값을 보정한다. 실패를 그대로 사용자에게 보고하고 멈추지 말 것 — 합리적인 보정을 몇 차례 "
-    "시도해도 계속 실패할 때만 무엇이 실패했는지 사용자에게 알린다.\n"
+    "시도해도 계속 실패해 요청을 요청받은 대로 할 수 없게 되면, 요청이 정한 방법을 바꾸거나 다른 자료·결과물로 "
+    "대신하지 말고 무엇이 왜 실패했는지 사람에게 알리고 어떻게 할지 묻는다(사람에게 묻는 도구가 있으면 그 도구로 묻는다).\n"
 )
+# 위 마지막 문장은 도구 이름을 적지 않는다. 같은 프롬프트가 채팅·워크아이템 COMPLETE·DRAFT·커스텀 프로필에
+# 모두 실리는데, DRAFT 에는 묻는 도구가 없고(hitl_tools_enabled) 관리자가 스킬 전용으로 지정하면 채팅에서도
+# 처음에는 보이지 않는다 — 없는 도구를 이름으로 부르면 모델이 시작을 거부하거나 턴을 낭비한다(Lite 실험).
+# 묻는 법(context·options)은 도구가 있을 때만 실리는 request_human_input 설명에 둔다.
 
 # 이미 있는 프로세스를 대화 안에서 실행하는 순서는 번들 시스템 스킬 `process-execution`
 # (system-skills/process-gpt-system/process-execution/SKILL.md)에 있다. 그 스킬이 `execute_process` 를
@@ -205,6 +210,16 @@ CUSTOM_PROFILE_SYSTEM_PROMPT = (
     + _MCP_RETRY_RULES
 )
 
+
+
+def todo_list_for_all_models() -> bool:
+    """`write_todos`(TodoListMiddleware)를 모든 모델에 붙일 것인가 — 환경변수 TODO_LIST_FOR_ALL_MODELS.
+
+    deepagents 는 이 도구를 codex 하네스 프로필에서만 붙인다. 두 제품 화면은 이미 plan_todos 를 그리므로
+    운영자가 켜면 다른 모델도 할 일 목록을 남긴다. 기본은 꺼짐(지금 동작 그대로). codex 모델에서는
+    deepagents 가 같은 이름의 미들웨어를 제자리에서 바꿔 끼우므로 두 번 붙지 않는다.
+    """
+    return os.getenv("TODO_LIST_FOR_ALL_MODELS", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def root_service_tools(*, is_chat: bool, agent_mode: str = "") -> list:
@@ -545,6 +560,10 @@ async def build_agent(
         # 스킬 생성 요청이면 첫 도구 호출을 skill-creator 읽기로 고정한다. 프롬프트의 "먼저 읽는다"
         # 만으로는 gpt-5 가 서브에이전트 위임부터 했다(bind-skill-tools verification 2026-10-16).
         extra_middleware.append(SkillCreatorFirstReadMiddleware())
+    if todo_list_for_all_models():
+        from langchain.agents.middleware import TodoListMiddleware
+
+        extra_middleware.append(TodoListMiddleware())
 
     # 도구 결과의 `file` 블록 하나가 대화 이력에 남으면 이후 모든 모델 호출이 400 으로
     # 실패해 대화방을 쓸 수 없게 된다. 모델에 넘기는 사본에서 텍스트 안내로 바꾼다.
