@@ -327,11 +327,11 @@ def test_mcp_common_lists_enabled_names_only(monkeypatch):
     res = client.get("/mcp/common")
 
     assert res.status_code == 200
-    assert res.json() == {"servers": ["pgpt-folders", "pgpt-photocraft", "static-tool"]}
+    assert res.json()["servers"] == ["pgpt-folders", "pgpt-photocraft", "static-tool"]
     assert "http" not in res.text and SECRET not in res.text and "user_jwt" not in res.text
 
 
 def test_mcp_common_is_empty_without_configuration():
     client = TestClient(Starlette(routes=mcp_routes))
 
-    assert client.get("/mcp/common").json() == {"servers": []}
+    assert client.get("/mcp/common").json()["servers"] == []

@@ -32,6 +32,15 @@ _HIDDEN_MCP_SERVERS: contextvars.ContextVar[frozenset[str]] = contextvars.Contex
 # 이 요청 사용자의 토큰 — 프롬프트에 싣지 않고, 도구가 인자(`user_jwt`)로 받는 MCP 도구에만 서버가 채워 넣는다.
 _REQUEST_USER_JWT: contextvars.ContextVar[str] = contextvars.ContextVar("request_user_jwt", default="")
 _HIDDEN_MAX = 50
+# 요청마다 「이것만 쓴다」는 허용 목록(요청 metadata.allowed_tool_servers · allowed_tools). 키가 목록으로 오면 켜지고(빈 목록이면
+# 아무것도 허용하지 않는다), 오지 않으면 None — 지금처럼 모든 도구. 켜지면 그 턴의 도구는 허용한 MCP 서버의 도구와 이름으로 허용한
+# 도구(MCP 도구 · 에이전트 기본 도구 모두)뿐이고, 숨김 목록은 그 위에 그대로 적용된다(숨김이 이긴다). 모르는 이름은 무시한다.
+_ALLOWED_MCP_SERVERS: contextvars.ContextVar[frozenset[str] | None] = contextvars.ContextVar("allowed_mcp_servers", default=None)
+_ALLOWED_TOOLS: contextvars.ContextVar[frozenset[str] | None] = contextvars.ContextVar("allowed_tools", default=None)
+# 이 서비스가 읽는 요청 metadata 의 도구 목록 키 — GET /mcp/common 의 capabilities 로 알린다(클라이언트가 시작 전에 확인)
+TOOL_LIST_KEYS = ("allowed_tool_servers", "allowed_tools", "hidden_tool_servers", "hidden_tools")
+# MCP 도구에 붙이는 표시: 어느 서버에서 왔는지(허용 목록 · 숨김 목록이 서버로 고를 때 쓴다 — core/agents/tool_policy.py)
+MCP_SERVER_KEY = "mcp_server"
 # 도구 이름 앞에 서버 이름이 붙는 꼴(`<server>_<tool>`, `<server>__<tool>`, `<server>.<tool>` …)도 같은 도구로 본다
 _PREFIX_SEPARATORS = ("_", ".", "-", "/", ":")
 
@@ -51,6 +60,48 @@ def hidden_tool_names(metadata: Any) -> frozenset[str]:
 def hidden_server_names(metadata: Any) -> frozenset[str]:
     """요청 metadata 의 `hidden_tool_servers`(MCP 서버 이름 목록) → 이름 집합."""
     return _names(metadata, "hidden_tool_servers")
+
+
+def _allowed(metadata: Any, key: str) -> frozenset[str] | None:
+    raw = metadata.get(key) if isinstance(metadata, dict) else None
+    if not isinstance(raw, list):
+        return None
+    return _names(metadata, key)
+
+
+def allowed_server_names(metadata: Any) -> frozenset[str] | None:
+    """요청 metadata 의 `allowed_tool_servers`(MCP 서버 이름 목록) → 이름 집합. 키가 목록이 아니면 None(허용 목록 없음)."""
+    return _allowed(metadata, "allowed_tool_servers")
+
+
+def allowed_tool_names(metadata: Any) -> frozenset[str] | None:
+    """요청 metadata 의 `allowed_tools`(도구 이름 목록 — MCP 도구 · 에이전트 기본 도구) → 이름 집합. 목록이 아니면 None."""
+    return _allowed(metadata, "allowed_tools")
+
+
+def set_allowed(servers: frozenset[str] | None, tools: frozenset[str] | None) -> tuple[contextvars.Token, contextvars.Token]:
+    """이 요청의 허용 목록을 정한다. 둘 중 하나라도 목록이면 허용 목록이 켜지고, 빠진 쪽은 빈 목록으로 본다."""
+    if servers is None and tools is None:
+        return _ALLOWED_MCP_SERVERS.set(None), _ALLOWED_TOOLS.set(None)
+    return _ALLOWED_MCP_SERVERS.set(frozenset(servers or ())), _ALLOWED_TOOLS.set(frozenset(tools or ()))
+
+
+def reset_allowed(tokens: tuple[contextvars.Token, contextvars.Token]) -> None:
+    _ALLOWED_TOOLS.reset(tokens[1])
+    _ALLOWED_MCP_SERVERS.reset(tokens[0])
+
+
+def allow_list() -> tuple[frozenset[str], frozenset[str]] | None:
+    """이 요청의 허용 목록 (서버, 도구 이름). 없으면 None."""
+    servers, tools = _ALLOWED_MCP_SERVERS.get(), _ALLOWED_TOOLS.get()
+    if servers is None and tools is None:
+        return None
+    return servers or frozenset(), tools or frozenset()
+
+
+def hidden_lists() -> tuple[frozenset[str], frozenset[str]]:
+    """이 요청의 숨김 목록 (서버, 도구 이름)."""
+    return _HIDDEN_MCP_SERVERS.get(), _HIDDEN_MCP_TOOLS.get()
 
 
 def set_hidden_tools(names: frozenset[str] | set[str] | list[str] | None) -> contextvars.Token:
@@ -76,6 +127,22 @@ def set_request_user_jwt(jwt: str | None) -> contextvars.Token:
 
 def reset_request_user_jwt(token: contextvars.Token) -> None:
     _REQUEST_USER_JWT.reset(token)
+
+
+def mark_mcp_server(tool: Any, server: str) -> Any:
+    """MCP 도구에 어느 서버에서 왔는지 적는다(metadata.mcp_server). 적지 못하는 객체는 그대로."""
+    try:
+        tool.metadata = {**(getattr(tool, "metadata", None) or {}), MCP_SERVER_KEY: server}
+    except Exception:
+        pass
+    return tool
+
+
+def mcp_server_of(tool: Any) -> str | None:
+    """도구가 온 MCP 서버 이름(mark_mcp_server 가 적은 것). 에이전트 기본 도구는 None."""
+    meta = getattr(tool, "metadata", None)
+    server = meta.get(MCP_SERVER_KEY) if isinstance(meta, dict) else None
+    return server if isinstance(server, str) and server else None
 
 
 def is_hidden_name(name: str, hidden: frozenset[str]) -> bool:
@@ -236,9 +303,13 @@ async def _load_mcp_tools_grouped(
     mcp_servers = tenant_mcp.get("mcpServers", {})
     connections = {}
     hidden_servers = _HIDDEN_MCP_SERVERS.get()
+    allow = allow_list()
     for name in server_names:
         if name in hidden_servers:
             logger.info("MCP 서버 요청이 숨김, 건너뜀: %s", name)
+        elif allow is not None and name not in allow[0] and not allow[1]:
+            # 허용 목록에 없는 서버 — 이름으로 허용한 도구도 없으면 연결하지 않는다
+            logger.info("MCP 서버 요청의 허용 목록에 없음, 건너뜀: %s", name)
         elif name in mcp_servers and not is_mcp_server_enabled(mcp_servers[name]):
             logger.info("MCP 서버 꺼짐, 건너뜀: %s", name)
         elif name in mcp_servers:
@@ -269,6 +340,13 @@ async def _load_mcp_tools_grouped(
                 tools = hide_tools(tools, hidden)
                 if len(tools) != before:
                     logger.info("MCP 도구 요청이 숨김: %d개 %s (server=%s)", before - len(tools), sorted(hidden), name)
+            if allow is not None and name not in allow[0]:
+                # 허용한 서버가 아니면 이름으로 허용한 도구만(서버 이름이 앞에 붙은 꼴도 같은 도구)
+                before = len(tools)
+                tools = [t for t in tools if is_hidden_name(getattr(t, "name", ""), allow[1])]
+                if len(tools) != before:
+                    logger.info("MCP 도구 요청의 허용 목록에 없음: %d개 (server=%s)", before - len(tools), name)
+            tools = [mark_mcp_server(t, name) for t in tools]
             jwt = _REQUEST_USER_JWT.get()
             if jwt:
                 tools = [inject_user_credentials(t, jwt) for t in tools]

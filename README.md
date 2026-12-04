@@ -186,7 +186,8 @@ Process GPT Lite 의 기본 도구(공유 폴더 · 패널 앱 · 프로세스 �
 - `process-gpt-mcp` 기본 주입은 그대로다. 공통 목록에 같은 이름이 있으면 그 항목이 쓰인다.
 - `GET /mcp/common` 은 켜진 공통 서버의 **이름만** 돌려준다 — `{"servers": ["pgpt-folders", …]}`. 주소 · 헤더 ·
   env 는 내보내지 않으며 `/health` 처럼 인증 없이 열려 있다(클러스터 안에서만 닿는다). Lite 서버가 자기
-  `/api/config` 에 "도구가 에이전트에 연결돼 있는지"를 알리려고 부른다.
+  `/api/config` 에 "도구가 에이전트에 연결돼 있는지"를 알리려고 부른다. 같은 응답의 `capabilities` · `max_list_names` 는
+  [요청마다 쓸 도구 정하기](#요청마다-쓸-도구-정하기)를 본다.
 
 Process GPT Lite 서버(클러스터 안)의 도구를 모두 붙이는 예 — `type` 은 Lite 가 `tenants.mcp` 에 넣던 항목과 같은
 `streamable-http` 다.
@@ -211,4 +212,45 @@ Kubernetes 에서는 이 JSON 을 `process-gpt-deepagents-config` ConfigMap 의 
 
 ```bash
 curl -s localhost:8888/mcp/common   # {"servers": ["pgpt-cadcraft", "pgpt-filmcraft", …]}
+```
+
+## 요청마다 쓸 도구 정하기
+
+채팅 요청(A2A)의 `metadata` 에 도구 목록을 넣으면 그 턴에서 에이전트가 쓸 도구를 정할 수 있다. 목록은 해당 요청에만 적용되며,
+요청이 끝나면 원래대로 돌아간다(`executor.py` · `core/llm/mcp.py` · `core/agents/tool_policy.py`).
+
+| 키 | 값 | 뜻 |
+|---|---|---|
+| `allowed_tool_servers` | MCP 서버 이름 목록 | 이 서버의 도구만 쓴다 |
+| `allowed_tools` | 도구 이름 목록 | 이 이름의 도구만 쓴다 — MCP 도구와 에이전트 기본 도구 모두 |
+| `hidden_tool_servers` | MCP 서버 이름 목록 | 이 서버의 도구는 쓰지 않는다 |
+| `hidden_tools` | 도구 이름 목록 | 이 이름의 도구는 쓰지 않는다 |
+
+- **허용 목록**은 `allowed_tool_servers` · `allowed_tools` 중 하나라도 목록으로 받으면 켜진다. 그 턴에는 허용한 서버의
+  MCP 도구와 이름으로 허용한 도구만 쓴다. 빠진 쪽은 빈 목록으로 보므로, 둘 다 비어 있으면 도구 없이 답한다. 두 키가 모두 없거나
+  둘 다 목록이 아니면 지금처럼 모든 도구를 쓴다.
+- **숨김 목록**은 허용 목록과 함께 받아도 그대로 적용되며, 둘이 겹치면 숨김 목록을 따른다.
+- 이름 맞추기: MCP 도구는 서버 이름이 앞에 붙은 형태(`<server>_<tool>` 등)도 같은 도구로 본다. 에이전트 기본 도구는 이름이
+  정확히 같아야 한다. 모르는 이름은 오류 없이 무시한다. 목록마다 앞의 50개까지만 읽는다.
+- **에이전트 기본 도구**(이 서비스와 deepagents 가 스스로 붙이는 도구)에도 같은 규칙이 적용된다. 예: `fetch_webpage`,
+  `request_human_input`(사람에게 묻기), `ls` · `read_file` · `write_file` · `edit_file` · `delete` · `glob` · `grep` ·
+  `execute`(샌드박스 파일 · 명령), `write_todos`, `task`(서브에이전트). 예를 들어 `hidden_tools` 에 `request_human_input` 을
+  넣으면 그 턴의 모델에는 사람에게 묻는 도구가 보이지 않는다.
+- **서브에이전트**: `task` 를 쓸 수 없으면 서브에이전트를 넘기지 않는다. 쓸 수 있으면 서브에이전트(자동으로 붙는 범용
+  서브에이전트 포함)에도 같은 목록이 적용된다.
+- `allowed_tools` 가 비어 있으면 허용한 서버가 아닌 MCP 서버에는 연결하지 않는다.
+- 모델에 보이지 않는 도구를 모델이 호출하더라도 실행하지 않고 「이 요청에서 쓸 수 없는 도구」라는 오류를 돌려준다.
+
+```json
+{"metadata": {"allowed_tool_servers": ["pgpt-browser"], "allowed_tools": ["fetch_webpage"], "hidden_tools": ["request_human_input"]}}
+```
+
+이 키를 모르는 예전 서비스는 목록을 무시하고 모든 도구를 쓴다. 따라서 클라이언트는 목록을 보내기 전에 `GET /mcp/common` 의
+`capabilities` 로 이 서비스가 해당 키를 읽는지 확인한다. `max_list_names` 는 목록마다 읽는 이름 수다.
+
+```bash
+curl -s localhost:8888/mcp/common
+# {"servers": ["pgpt-folders", …],
+#  "capabilities": ["allowed_tool_servers", "allowed_tools", "hidden_tool_servers", "hidden_tools"],
+#  "max_list_names": 50}
 ```
