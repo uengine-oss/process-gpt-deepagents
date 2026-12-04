@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from deepagents import create_deep_agent
+from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
 from langgraph.checkpoint.memory import MemorySaver
 
 from .tool_retry import build_tool_retry_middleware
@@ -22,7 +23,8 @@ from ..skills.skills import (
     scan_skill_include_tools,
 )
 from ..skills.git_providers.factory import get_provider as _get_git_provider
-from ..llm.mcp import _load_mcp_tools_grouped
+from ..llm.mcp import _load_mcp_tools_grouped, allow_list
+from .tool_policy import RequestToolPolicyMiddleware, filter_tools, policy_active, tool_permitted
 from ..skills import tool_catalog
 from .skill_creator_first_read import SkillCreatorFirstReadMiddleware
 from .skill_eval_gate import SkillEvalGateMiddleware
@@ -283,6 +285,31 @@ async def resolve_skill_sources(tenant_id: str) -> tuple[list[str], list[str]]:
     return host_skills, container_skills
 
 
+def _subagents_under_policy(subagents: list) -> list:
+    """이 요청에 도구 목록이 있으면 서브에이전트에도 같은 목록을 적용한다.
+
+    선언형 서브에이전트(dict)에는 RequestToolPolicyMiddleware 를 더한다 — 그 서브에이전트의 기본 도구(파일 등)도 걸러진다.
+    허용 목록이 켜져 있고 `task` 를 허용했으면, deepagents 가 자동으로 붙이는 범용 서브에이전트 대신 같은 미들웨어를 단
+    범용 서브에이전트를 넘긴다(자동으로 붙는 것에는 미들웨어를 더할 수 없다). `task` 를 쓸 수 없으면 서브에이전트를 넘기지
+    않는다 — 모델에 보이지 않고 부를 수도 없다.
+    """
+    if not policy_active():
+        return subagents
+    if not tool_permitted("task"):
+        # 위임 안내(프롬프트)도 싣지 않는다 — deepagents 가 붙이는 `task` 는 RequestToolPolicyMiddleware 가 뺀다
+        return []
+    out = []
+    for spec in subagents:
+        if isinstance(spec, dict) and "runnable" not in spec:
+            spec = {**spec, "middleware": [*spec.get("middleware", []), RequestToolPolicyMiddleware()]}
+        out.append(spec)
+    if allow_list() is not None and tool_permitted("task") and not any(
+        isinstance(s, dict) and s.get("name") == GENERAL_PURPOSE_SUBAGENT["name"] for s in out
+    ):
+        out.append({**GENERAL_PURPOSE_SUBAGENT, "middleware": [RequestToolPolicyMiddleware()]})
+    return out
+
+
 async def build_agent(
     tenant_id: str = "",
     system_prompt: str | None = None,
@@ -375,6 +402,11 @@ async def build_agent(
                         "servers": [_srv],
                         "tools": _tool_names,
                     })
+
+    # 이 요청의 도구 목록(허용 · 숨김 — core/agents/tool_policy.py)에 맞는 도구만 넘긴다. 아래 프롬프트의 도구 안내
+    # (`fetch_webpage` 등)도 남은 도구에 맞춰진다. deepagents 가 붙이는 도구는 RequestToolPolicyMiddleware 가 거른다.
+    tools = filter_tools(tools)
+    built_subagents = _subagents_under_policy(built_subagents)
 
     _user_ctx = user_context or {}
     _info_parts = []
@@ -492,7 +524,7 @@ async def build_agent(
                 # create_agent 의 ToolNode 처럼 마지막 것이 실제로 쓰이는 도구다. SkillsMiddleware 는
                 # 중복 이름을 거부하므로 그 하나만 넘긴다.
                 bound_by_name[name] = t
-        skill_bound_tools = list(bound_by_name.values())
+        skill_bound_tools = filter_tools(list(bound_by_name.values()))
         tools = kept
         if skill_bound_tools:
             visible_skills = scan_skill_include_tools(host_skills)
@@ -577,6 +609,8 @@ async def build_agent(
         ToolContentBlockSanitizerMiddleware(),
         JsonWriteGuardMiddleware(),
         *extra_middleware,
+        # 맨 뒤: 앞의 미들웨어가 모델 요청에 더한 도구까지 이 요청의 도구 목록으로 거른다(목록이 없으면 아무것도 하지 않음)
+        RequestToolPolicyMiddleware(),
     ]
 
     return create_deep_agent(**kwargs), _mcp_connectors, _mcp_tools_meta

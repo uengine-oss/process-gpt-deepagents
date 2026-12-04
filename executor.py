@@ -83,14 +83,18 @@ from core.chat.chat_room import (
 from core.chat.event_tap import EventTapStreamer
 from core.chat.tool_arg_stream import ToolArgTextStreamer
 from core.llm.mcp import (
+    allowed_server_names,
+    allowed_tool_names,
     fetch_tenant_mcp,
     hidden_server_names,
     hidden_tool_names,
     load_chat_root_tools,
+    reset_allowed,
     reset_hidden_servers,
     reset_hidden_tools,
     reset_request_user_jwt,
     resolve_user_placeholders,
+    set_allowed,
     set_hidden_servers,
     set_hidden_tools,
     set_request_user_jwt,
@@ -1384,11 +1388,13 @@ class DeepAgentExecutor(AgentExecutor):
 
     @override
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> dict | None:
-        # 요청마다 정하는 값(숨길 MCP 도구 · 서버, 도구에 채울 사용자 토큰)은 이 요청이 끝나면 되돌린다
+        # 요청마다 정하는 값(허용 · 숨길 도구와 서버, 도구에 채울 사용자 토큰)은 이 요청이 끝나면 되돌린다
         tokens = (set_hidden_tools(frozenset()), set_hidden_servers(frozenset()), set_request_user_jwt(""))
+        allowed = set_allowed(None, None)
         try:
             return await self._execute(context, event_queue)
         finally:
+            reset_allowed(allowed)
             reset_request_user_jwt(tokens[2])
             reset_hidden_servers(tokens[1])
             reset_hidden_tools(tokens[0])
@@ -1611,6 +1617,13 @@ class DeepAgentExecutor(AgentExecutor):
         set_hidden_servers(_hidden_servers)
         if _hidden_tools or _hidden_servers:
             logger.info("이 요청에서 숨길 MCP 도구: %s · 서버: %s | room=%s", sorted(_hidden_tools), sorted(_hidden_servers), context_id)
+        # 이 요청에서 쓸 도구만(metadata.allowed_tool_servers · allowed_tools): 하나라도 목록이면 그 턴의 도구는 허용한 MCP
+        # 서버의 도구와 이름으로 허용한 도구(에이전트 기본 도구 포함)뿐이다. 숨김 목록은 그 위에 적용된다(core/agents/tool_policy.py).
+        _allowed_servers = allowed_server_names(metadata)
+        _allowed_tools = allowed_tool_names(metadata)
+        set_allowed(_allowed_servers, _allowed_tools)
+        if _allowed_servers is not None or _allowed_tools is not None:
+            logger.info("이 요청에서 쓸 도구만: 서버 %s · 도구 %s | room=%s", sorted(_allowed_servers or ()), sorted(_allowed_tools or ()), context_id)
         # 사용자 토큰은 프롬프트에 싣지 않는다 — `user_jwt` 를 인자로 받는 MCP 도구에만 서버가 채운다(core/llm/mcp.py)
         set_request_user_jwt(user_jwt or "")
         tenant_mcp: dict[str, Any] = await asyncio.to_thread(fetch_tenant_mcp, tenant_id) if tenant_id else {}
