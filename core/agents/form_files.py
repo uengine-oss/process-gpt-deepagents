@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -29,8 +31,10 @@ from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
-# 폼 파일 칸이 올리는 버킷. 이 버킷의 파일만 내려받는다(다른 버킷 · 바깥 주소는 건드리지 않음).
+# 폼 파일 칸이 올리는 버킷과 키 앞머리(프론트 StorageBaseSupabase.uploadFile → files/uploads/<시각>_<8자>.<확장자>).
+# 이 버킷 · 이 앞머리의 파일만 내려받는다. 같은 버킷의 다른 자리(스킬 · 산출물 등)와 바깥 주소는 건드리지 않는다.
 FORM_FILE_BUCKET = "files"
+FORM_FILE_PREFIX = "uploads/"
 # 인스턴스 작업 폴더 inputs/ 아래에 둘 하위 폴더
 STAGED_SUBDIR = "files"
 # 한 파일 상한. 넘으면 내려받지 않고 실패로 적는다.
@@ -84,7 +88,7 @@ def _key_from_text(text: str) -> tuple[str, str] | None:
         # supabase 가 돌려주는 fullPath 는 버킷 이름을 앞에 붙이기도 한다(files/uploads/…)
         if key.startswith(FORM_FILE_BUCKET + "/"):
             key = key[len(FORM_FILE_BUCKET) + 1:]
-    if bucket != FORM_FILE_BUCKET or not key:
+    if bucket != FORM_FILE_BUCKET or not key.startswith(FORM_FILE_PREFIX):
         return None
     if any(part in ("", ".", "..") for part in key.split("/")):
         return None
@@ -144,12 +148,47 @@ def safe_file_name(name: str, fallback: str = "file") -> str:
     return (cleaned or fallback)[:120]
 
 
-def _unique(dest: Path, name: str, taken: set[str]) -> str:
+def _same_content(path: Path, data: bytes) -> bool:
+    return path.is_file() and path.stat().st_size == len(data) and path.read_bytes() == data
+
+
+def _claim(tmp: Path, final: Path, data: bytes) -> bool:
+    """다 쓴 임시 파일을 ``final`` 이름으로 한 번에 내놓는다. 이미 그 이름이 있으면 False(덮어쓰지 않음).
+
+    hard link 는 이미 있으면 실패하고, 다 쓴 파일만 보이게 한다 — 같은 인스턴스의 병렬 단계가 같은 파일을
+    동시에 받아도 덜 쓰인 파일을 보거나 서로 덮어쓰지 않는다. link 를 못 쓰는 파일 시스템이면 배타 생성으로 쓴다.
+    """
+    try:
+        os.link(tmp, final)
+        return True
+    except FileExistsError:
+        return False
+    except OSError:
+        try:
+            with open(final, "xb") as fh:
+                fh.write(data)
+            return True
+        except FileExistsError:
+            return False
+
+
+def _place(dest: Path, name: str, data: bytes, taken: set[str]) -> str:
+    """``dest`` 에 파일을 두고 그 이름을 돌려준다. 같은 이름 · 같은 내용의 파일이 이미 있으면(재실행 · 피드백 재작업 ·
+    병렬 단계) 그것을 그대로 쓰고, 내용이 다르면 「이름 (2).확장자」처럼 번호를 붙여 덮어쓰지 않는다."""
     stem, suffix = Path(name).stem, Path(name).suffix
-    candidate, n = name, 2
-    while candidate in taken or (dest / candidate).exists():
-        candidate = f"{stem} ({n}){suffix}"
-        n += 1
+    tmp = dest / f".{uuid.uuid4().hex}.part"
+    tmp.write_bytes(data)
+    try:
+        candidate, n = name, 2
+        while True:
+            if candidate not in taken:
+                final = dest / candidate
+                if _claim(tmp, final, data) or _same_content(final, data):
+                    break
+            candidate = f"{stem} ({n}){suffix}"
+            n += 1
+    finally:
+        tmp.unlink(missing_ok=True)
     taken.add(candidate)
     return candidate
 
@@ -180,25 +219,54 @@ def stage_files(
         try:
             data = download(ref.bucket, ref.key)
             if not isinstance(data, (bytes, bytearray)):
-                raise ValueError("내려받은 내용이 파일이 아님")
+                raise StageError("내려받은 내용이 파일이 아님")
             if len(data) > MAX_FILE_BYTES:
-                raise ValueError(f"파일이 너무 큼({len(data) // (1024 * 1024)}MB, 상한 {MAX_FILE_BYTES // (1024 * 1024)}MB)")
+                raise StageError(f"파일이 너무 큼({len(data) // (1024 * 1024)}MB, 상한 {MAX_FILE_BYTES // (1024 * 1024)}MB)")
             target.mkdir(parents=True, exist_ok=True)
-            fname = _unique(target, safe_file_name(ref.name, Path(ref.key).name), taken)
-            (target / fname).write_bytes(bytes(data))
+            fname = _place(target, safe_file_name(ref.name, Path(ref.key).name), bytes(data), taken)
             staged.container_path = f"{base}/{fname}"
             staged.size = len(data)
         except Exception as exc:  # 내려받기 · 쓰기 실패는 칸에 적고 계속한다
-            staged.error = _short_error(exc)
-            logger.warning("폼 파일 내려받기 실패 | key=%s err=%s", ref.key, staged.error)
+            staged.error = failure_reason(exc)
+            logger.warning("폼 파일 내려받기 실패 | key=%s reason=%s err=%r", ref.key, staged.error, exc)
         done[(ref.bucket, ref.key)] = staged
         out.append(staged)
     return out
 
 
-def _short_error(exc: Exception) -> str:
-    text = str(exc).strip().splitlines()[0] if str(exc).strip() else exc.__class__.__name__
-    return text[:160]
+try:  # 저장소 클라이언트(httpx)의 시간 초과
+    import httpx
+
+    _TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (TimeoutError, httpx.TimeoutException)
+except ImportError:  # pragma: no cover
+    _TIMEOUT_ERRORS = (TimeoutError,)
+
+
+class StageError(Exception):
+    """이 모듈이 직접 정한 실패 까닭(입력에 그대로 적어도 되는 짧은 글)."""
+
+
+def failure_reason(exc: BaseException) -> str:
+    """입력에 적을 실패 까닭. 저장소 · 네트워크 예외의 원문(주소 · 내부 문구)은 입력에 넣지 않고 로그에만 남긴다.
+
+    예외의 종류와 HTTP 상태 코드(구조)만 본다.
+    """
+    if isinstance(exc, StageError):
+        return str(exc)
+    if isinstance(exc, _TIMEOUT_ERRORS):
+        return "시간 안에 받지 못함"
+    status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
+    try:
+        status = int(status) if status is not None else None
+    except (TypeError, ValueError):
+        status = None
+    if status in (400, 404):
+        return "저장소에 없음"
+    if status in (401, 403):
+        return "읽을 권한 없음"
+    if isinstance(exc, OSError):
+        return "작업 폴더에 쓰지 못함"
+    return "저장소에서 받지 못함"
 
 
 def _size_text(size: int) -> str:
