@@ -31,6 +31,13 @@ def _unreadable_notice(msg: ToolMessage, block: dict) -> str:
     path = extra.get("read_file_path") or "(경로 미상)"
     mime = block.get("mime_type") or extra.get("read_file_media_type") or "unknown"
     tool = msg.name or "tool"
+    # PDF 는 깨진 텍스트가 아니라 쪽을 그림으로 볼 파일이다(2026-12-12 운영: 이 안내의 「깨졌을 수 있다」를 보고 모델이
+    # 「그림을 직접 보는 것도 이 환경에서는 안 된다」며 샌드박스 OCR 로 갔다 — core/chat/page_view.py).
+    if mime == "application/pdf" or str(path).lower().endswith(".pdf"):
+        return (
+            f"[{tool}: '{path}' 는 PDF 라 이 결과에는 싣지 않았습니다. 쪽을 그림으로 직접 보려면 "
+            f"view_pages(file_path=\"{path}\") 를 부르세요(한 번에 20쪽, pages 로 범위). OCR 은 쓰지 마세요.]"
+        )
     return (
         f"[{tool}: '{path}' 는 텍스트로 읽을 수 없는 내용({mime})이라 결과에 넣지 않았습니다. "
         "텍스트 파일이어야 한다면 동시에 편집하다 깨졌을 수 있습니다. 같은 파일을 여러 도구 호출로 "
