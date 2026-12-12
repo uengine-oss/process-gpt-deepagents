@@ -46,6 +46,7 @@ from ..storage.storage import set_tenant_id as _set_storage_tenant_id
 from ..bpm.tools import get_bpm_tools, set_tenant_id as _set_bpm_tenant_id, set_user_context as _set_bpm_user
 from core.strategy.tools import get_strategy_tools
 from core.web.tools import get_web_tools
+from ..chat.page_view import PageViewMiddleware, view_pages
 
 logger = logging.getLogger(__name__)
 
@@ -239,6 +240,8 @@ def root_service_tools(*, is_chat: bool, agent_mode: str = "") -> list:
         + [
             checkout_to_workspace,
             extract_document_structure,
+            # PDF 쪽 · 그림 파일을 모델이 직접 본다(Claude Code 의 Read 처럼) — core/chat/page_view.py
+            view_pages,
             list_git_repos,
             publish_skill,
             register_skill_as_tenant,
@@ -606,6 +609,9 @@ async def build_agent(
 
     kwargs["middleware"] = [
         build_tool_retry_middleware(),
+        # read_file 로 연 PDF · 그림도 쪽 그림(사용자 메시지)으로 — 그림 파일이 도구 결과에 실려 OpenAI 호환 API 가 거절하거나,
+        # PDF 가 아래 위생 미들웨어에서 「읽을 수 없는 내용」이 되지 않게. 모델 요청에는 최근 20쪽의 그림만 남긴다.
+        PageViewMiddleware(),
         ToolContentBlockSanitizerMiddleware(),
         JsonWriteGuardMiddleware(),
         *extra_middleware,
