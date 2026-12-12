@@ -1,6 +1,6 @@
 # 기록 — stage-form-file-inputs
 
-- PR: (만든 뒤 적음)
+- PR: https://github.com/uengine-oss/process-gpt-deepagents/pull/22 (초안)
 - 가지: `feat/stage-form-file-inputs` (origin/master 32c2b4d 에서)
 
 ## 원인
