@@ -99,6 +99,7 @@ from core.llm.mcp import (
     set_hidden_tools,
     set_request_user_jwt,
 )
+from core.llm.usage_tags import labels_from_metadata, reset_llm_labels, set_llm_labels
 from core.skills.git_skill_fetcher import prefetch_git_skills
 from core.skills.local_system_skills import seed_local_system_skills
 from core.skills.skills import add_skill_reload_inputs, resolve_slash_skill
@@ -1388,12 +1389,14 @@ class DeepAgentExecutor(AgentExecutor):
 
     @override
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> dict | None:
-        # 요청마다 정하는 값(허용 · 숨길 도구와 서버, 도구에 채울 사용자 토큰)은 이 요청이 끝나면 되돌린다
+        # 요청마다 정하는 값(허용 · 숨길 도구와 서버, 도구에 채울 사용자 토큰, 모델 호출의 사용량 꼬리표)은 이 요청이 끝나면 되돌린다
         tokens = (set_hidden_tools(frozenset()), set_hidden_servers(frozenset()), set_request_user_jwt(""))
         allowed = set_allowed(None, None)
+        labels = set_llm_labels(())
         try:
             return await self._execute(context, event_queue)
         finally:
+            reset_llm_labels(labels)
             reset_allowed(allowed)
             reset_request_user_jwt(tokens[2])
             reset_hidden_servers(tokens[1])
@@ -1615,6 +1618,9 @@ class DeepAgentExecutor(AgentExecutor):
         _hidden_servers = hidden_server_names(metadata)
         set_hidden_tools(_hidden_tools)
         set_hidden_servers(_hidden_servers)
+        # 이 요청의 LiteLLM 사용량 꼬리표(metadata.llm_tags — 사람은 user:<id> 꼬리표, Lite change llm-usage-tags): 아래에서 만드는
+        # 모델(루트 · 서브에이전트 · 팀 고르기)의 머리에 실린다(core/llm/usage_tags.py · core/llm/model.py)
+        set_llm_labels(labels_from_metadata(metadata))
         if _hidden_tools or _hidden_servers:
             logger.info("이 요청에서 숨길 MCP 도구: %s · 서버: %s | room=%s", sorted(_hidden_tools), sorted(_hidden_servers), context_id)
         # 이 요청에서 쓸 도구만(metadata.allowed_tool_servers · allowed_tools): 하나라도 목록이면 그 턴의 도구는 허용한 MCP

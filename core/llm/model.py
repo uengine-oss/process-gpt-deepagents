@@ -3,6 +3,8 @@ import os
 from langchain_anthropic import ChatAnthropic
 from langchain_openai import ChatOpenAI
 
+from .usage_tags import llm_label_headers
+
 
 def _use_responses_api() -> bool | None:
     # 추론 모델은 chat/completions 에서 도구 호출을 거부하므로 /v1/responses 로 보낸다(opt-in).
@@ -17,6 +19,10 @@ def _build_model():
     proxy_key = os.getenv("LLM_PROXY_API_KEY")
     llm_model = os.getenv("LLM_MODEL")
 
+    # 이 요청의 LiteLLM 사용량 꼬리표(요청 metadata llm_tags — core/llm/usage_tags.py): 모델은 요청마다 만들어지므로
+    # 그 요청의 것만 실린다. 요청이 주지 않으면 머리도 없다.
+    label_headers = llm_label_headers() or None
+
     if proxy_url and proxy_key:
         return ChatOpenAI(
             model=llm_model or "gpt-4o",
@@ -25,6 +31,7 @@ def _build_model():
             timeout=180,
             max_retries=2,
             use_responses_api=_use_responses_api(),
+            default_headers=label_headers,
         )
 
     if os.getenv("ANTHROPIC_API_KEY"):
@@ -42,6 +49,7 @@ def _build_model():
             timeout=180,
             max_retries=2,
             use_responses_api=_use_responses_api(),
+            default_headers=label_headers,
         )
 
     raise ValueError(

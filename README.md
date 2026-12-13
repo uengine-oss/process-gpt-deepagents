@@ -254,3 +254,22 @@ curl -s localhost:8888/mcp/common
 #  "capabilities": ["allowed_tool_servers", "allowed_tools", "hidden_tool_servers", "hidden_tools"],
 #  "max_list_names": 50}
 ```
+
+## 모델 호출의 사용량 꼬리표(LiteLLM)
+
+채팅 요청의 `metadata` 에 `llm_tags`(꼬리표 목록)를 넣으면, 그 요청 동안 만드는 모델(루트 · 서브에이전트 · 팀 고르기)이 LiteLLM 에
+머리 `x-litellm-tags` 로 싣는다(`core/llm/usage_tags.py` · `core/llm/model.py`). LiteLLM 은 꼬리표별로 토큰과 비용을 모은다(사용 기록
+`request_tags`, 일별 꼬리표 집계). Process GPT Lite 가 일을 맡길 때 기능 · 일 · 프로젝트 · 회사 · 사람 꼬리표를 넘긴다(Lite change
+`llm-usage-tags`, 보는 법은 Lite 의 `docs/llm-usage-tags/README.md`).
+
+```json
+{"metadata": {"llm_tags": ["feature:mission", "job:schedule_run", "tenant:uengine", "user:8f0c2a8e-3b1d-4c55-9a7e-1f2d3c4b5a6e"]}}
+```
+
+- 꼬리표는 `feature:` · `job:` · `project:` · `tenant:` · `user:` 다섯 가지만, 값은 id 나 정해진 낱말(영문 · 숫자 · `.` `_` `-`, 쉼표 ·
+  공백 · `@` 없음)만 받는다. 꼴이 아니면 다듬지 않고 버린다.
+- 사람은 `user:<id>` 꼬리표다(사람이 없으면 Lite 가 `user:system`). LiteLLM 의 end user(`x-litellm-end-user-id` · `user` 필드)는 대지 않는다
+  (2026-12-13 사용자 결정): 운영은 가상 키 하나를 여러 서비스가 같이 쓰고, LiteLLM v1.82.3 은 end user 를 대지 않은 호출에 그 키가
+  처음 본 end user 를 붙이므로, end user 를 대면 다른 서비스의 호출까지 한 사람의 것으로 셈해진다.
+- 꼬리표가 없는 요청(본판 채팅 · 업무 실행)은 머리가 없다.
+- 본문은 건드리지 않는다 — LiteLLM 이 아닌 끝점은 이 머리를 무시한다.
