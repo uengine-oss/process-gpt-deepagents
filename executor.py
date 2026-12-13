@@ -1618,10 +1618,9 @@ class DeepAgentExecutor(AgentExecutor):
         _hidden_servers = hidden_server_names(metadata)
         set_hidden_tools(_hidden_tools)
         set_hidden_servers(_hidden_servers)
-        # 이 요청의 LiteLLM 사용량 꼬리표(metadata.llm_tags · llm_user — Lite change llm-usage-tags): 아래에서 만드는 모델
-        # (루트 · 서브에이전트 · 팀 고르기)의 머리에 실린다(core/llm/usage_tags.py · core/llm/model.py)
-        _llm_tags, _llm_user = labels_from_metadata(metadata)
-        set_llm_labels(_llm_tags, _llm_user)
+        # 이 요청의 LiteLLM 사용량 꼬리표(metadata.llm_tags — 사람은 user:<id> 꼬리표, Lite change llm-usage-tags): 아래에서 만드는
+        # 모델(루트 · 서브에이전트 · 팀 고르기)의 머리에 실린다(core/llm/usage_tags.py · core/llm/model.py)
+        set_llm_labels(labels_from_metadata(metadata))
         if _hidden_tools or _hidden_servers:
             logger.info("이 요청에서 숨길 MCP 도구: %s · 서버: %s | room=%s", sorted(_hidden_tools), sorted(_hidden_servers), context_id)
         # 이 요청에서 쓸 도구만(metadata.allowed_tool_servers · allowed_tools): 하나라도 목록이면 그 턴의 도구는 허용한 MCP
