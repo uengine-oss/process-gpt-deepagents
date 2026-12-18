@@ -104,6 +104,8 @@ deepagents 는 그 본문을 글로만 다뤘다. 큰 칸은 `inputs/*.md` 로 �
 - 장면 사진: `openspec/specs/agent-step-inputs/e2e/results/stage-form-file-inputs-demo-ko-frame-01~05.webp`(접수 폼 · 칸반 · 작업 기록 · 작업 폴더 경로 · 채운 폼). 시험 사진은 `stage-form-file-inputs/real-app-1218/` 에 있다(위 「시험」).
 - 12-15 공장 회차 영상(시험 결과 화면 사진 + macOS 목소리)은 쓰지 않았다. 해당 영상의 로컬 사본(`factory-1215/media/stage-form-file-inputs/`)은 제작 파일 삭제 대상이다.
 
+- 제작 파일 삭제 · 2026-12-18 23:25 · 지운 곳 28곳 · 약 207MB — `pgpt-pro/demo/product/stage-form-file-inputs-demo-ko/`(녹화 · 편집 · 나레이션 · 최종본), `pgpt-pro/demo/explain/` 의 `diagrams/stage-form-file-inputs-ko-*.html` · `extra/stage-form-file-inputs-ko-*.png` · `narration/stage-form-file-inputs-ko/` · `preview/stage-form-file-inputs-ko/` · `out/00-stage-form-file-inputs-ko.*` · `scripts/stage-form-file-inputs-ko.json`, 12-15 공장 사본 `factory-1215/media/stage-form-file-inputs/`, scratch(`worktrees/pgfix-1213/scratch/sff-video/` · 두 change 가 같이 쓴 녹화용 앱 빌드 `mi-video/` · 준비 확인 스크립트), 인스턴스 작업 폴더 `workspace/oqtfix/sff-staffing-review.*` 2곳. 두 링크 모두 oEmbed 200 · 일부 공개 · 구독자 알림 끔을 확인하고 링크를 push(a20a125)한 뒤 지웠다. git 이 추적하는 시험 사진 · 장면 사진 · 시험 스크립트는 남겼다. 시험 데이터(시험 정의 · 폼 · 에이전트 프로필 · 인스턴스 · 할 일 · 이벤트 · 채팅 · 실행 이력)와 올린 시험 엑셀 3개(Storage)도 지우고 남은 행 0 을 확인했다. 띄운 서버(deepagents :8898 · vite preview :5291 · completion :8197)는 내렸다.
+
 ## 영상 요청
 
 - 영상 요청 · 2026-12-18 04:11 · PO · (글 없음)
