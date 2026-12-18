@@ -1,0 +1,39 @@
+{
+ "title": "폼 파일 칸 → 에이전트 작업 폴더 (실제 Storage · 실제 샌드박스)",
+ "ok": true,
+ "verdict": "통과 — 파일이 작업 폴더에 놓이고 입력은 그 경로를 가리킨다",
+ "table": [
+  [
+   "시험 테넌트 · 인스턴스",
+   "oqtfix · 00000000-0000-4000-8000-5cac2806c9a0.stage-live"
+  ],
+  [
+   "1. 올린 파일(프론트 파일 칸과 같은 키)",
+   "files/uploads/1797112510346_88c8185a.xlsx  (새솔사단_정원조정_소요제기_2026Q4.xlsx, 6468 bytes, sha256 42d5a10a5d9819c1…)"
+  ],
+  [
+   "2. 엔진이 넘기는 본문(바꾸기 전)",
+   "[Description]\n정원 검증 에이전트가 첨부된 작업지를 읽고 줄마다 검증한다.\n\n[Instruction]\n첨부된 소요 작업지(엑셀)를 읽고 줄마다 검증합니다.\n\n[InputData]\n{\"receive_worksheet_form\": {\"work_sheet_file\": {\"name\": \"새솔사단_정원조정_소요제기_2026Q4.xlsx\", \"path\": \"uploads/1797112510346_88c8185a.xlsx\", \"fullPath\": \"uploads/1797112510346_88c8185a.xlsx\"}, \"receive_date\": \"2026-12-13\", \"receive_remarks\": \"시험 작업지 접수\"}}"
+  ],
+  [
+   "3. 에이전트가 받는 본문(바꾼 뒤)",
+   "[Description]\n정원 검증 에이전트가 첨부된 작업지를 읽고 줄마다 검증한다.\n\n[Instruction]\n첨부된 소요 작업지(엑셀)를 읽고 줄마다 검증합니다.\n\n[이전 단계 입력 데이터]\n「첨부 파일 … →」 항목은 앞 단계에서 올린 파일을 이번 인스턴스 작업 폴더에 내려받아 둔 것입니다. 그 경로의 파일을 직접 여세요 — 엑셀 · 한글 · PDF 같은 파일은 read_file 대신 형식에 맞는 방법(문서 구조 추출 도구나 셸)으로 엽니다. 다른 곳에서 같은 파일을 찾지 마세요. 나머지는 아래 값을 그대로 쓰세요.\n\n[입력: receive_worksheet_form]\n- work_sheet_file: \"첨부 파일 새솔사단_정원조정_소요제기_2026Q4.xlsx (6.3 KB) → /workspace/00000000-0000-4000-8000-5cac2806c9a0.stage-live/inputs/files/새솔사단_정원조정_소요제기_2026Q4.xlsx\"\n- receive_date: \"2026-12-13\"\n- receive_remarks: \"시험 작업지 접수\""
+  ],
+  [
+   "호스트 작업 폴더",
+   "/Users/uengine/worktrees/pgfix-1213/deepagents-stage-form-file-inputs/workspace/oqtfix/00000000-0000-4000-8000-5cac2806c9a0.stage-live/inputs/files/새솔사단_정원조정_소요제기_2026Q4.xlsx  (sha256 42d5a10a5d9819c1…)"
+  ],
+  [
+   "4. 샌드박스 안에서 연 결과",
+   "exit=0\ntotal 8\ndrwxr-xr-x 3 root root   96 Dec 12 21:55 .\ndrwxr-xr-x 3 root root   96 Dec 12 21:55 ..\n-rw-r--r-- 1 root root 6468 Dec 12 21:55 새솔사단_정원조정_소요제기_2026Q4.xlsx\n--- 새솔사단_정원조정_소요제기_2026Q4.xlsx\n부대코드 | 직위코드 | 직위명 | 계급 | 현 정원 | 요청 정원 | 증감 | 사유 | 근거\nA1210 | P510 | 행정보급관 | 원사 | 1 | 2 | 1 | 행정 · 보급 업무 통합 관리 | 부대 편제 관리 훈령 제15조\nA1210 | P231 | 정보장교 | 소령 | 2 | 3 | 1 | 정보 분석 소요 증가 | 부대 편제 관리 훈령 제12조\nA1210 | P411 | 정비부사관 | 하사 | 9 | 11 | 2 | 장비 정비 소요 증가 | 부대 편제 관리 훈령 제12조\nA1210 | P512 | 행정병 | 병 | 68 | 66 | -2 | 행정 전산화로 소요 감소 | 정원 관리 규정 제2조\n합계 | 3\n"
+  ],
+  [
+   "5. 실제 모델 확인",
+   "{\n \"seconds\": 14.5,\n \"calls\": [\n  {\n   \"name\": \"ls\",\n   \"args\": \"{\\\"path\\\": \\\"/workspace/00000000-0000-4000-8000-5cac2806c9a0.stage-live/inputs/files\\\"}\"\n  },\n  {\n   \"name\": \"execute\",\n   \"args\": \"{\\\"command\\\": \\\"cd /workspace/00000000-0000-4000-8000-5cac2806c9a0.stage-live/inputs/files && python3 -c \\\\\\\"\\\\nimport openpyxl\\\\nwb = openpyxl.load_workbook('새솔사단_정원조정_소요제기_2026Q4.xlsx', data_only=True)\\\\npr\"\n  },\n  {\n   \"name\": \"execute\",\n   \"args\": \"{\\\"command\\\": \\\"pip install openpyxl 2>&1 | tail -2 || pip3 install openpyxl 2>&1 | tail -2\\\", \\\"timeout\\\": 120}\"\n  },\n  {\n   \"name\": \"execute\",\n   \"args\": \"{\\\"command\\\": \\\"cd /workspace/00000000-0000-4000-8000-5cac2806c9a0.stage-live/inputs/files && python3 -c \\\\\\\"\\\\nimport openpyxl\\\\nwb = openpyxl.load_workbook('새솔사단_정원조정_소요제기_2026Q4.xlsx', data_only=True)\\\\npr\"\n  }\n ],\n \"answer\": \"\\n\\n작업지(`새솔사단_정원조정_소요제기_2026Q4.xlsx` → '소요제기' 시트)를 읽었습니다. 데이터 줄(2행~5행)을 기준으로 요청하신 4개 항목을 표로 정리했습니다. (6행은 '합계' 줄이라 데이터 줄에서 제외했습니다.)\\n\\n| # | 직위코드 | 계급 | 현 정원 | 요청 정원 |\\n|---|----------|------|---------|-----------|\\n| 1 | P510 | 원사 | 1 | 2 |\\n| 2 | P231 | 소령 | 2 | 3 |\\n| 3 | P411 | 하사 | 9 | 11 |\\n| 4 | P512 | 병 | 68 | 66 |\\n\\n참고:\\n- 위 값들은 작업지 '소요제기' 시트의 B(직위코드)·D(계급)·E(현 정원)·F(요청 정원) 열에서 그대로 가져온 것입니다.\\n- 6행은 부대코드 열에 '합계'가 있고 G열(증감)에 3만 기재된 합계 행이며, 직위코드·계급·현 정원·요청 정원은 빈 값입니다.\\n- '제출정보' 시트에는 제출 부대(새솔사단), 제출자, 제출일(2026-10-13), 비고(\\\"실습용 가상 자료입니다\\\")만 있으며, 데이터 줄에는 해당하지 않습니다.\"\n}"
+  ],
+  [
+   "시험 파일 정리(Storage)",
+   "200"
+  ]
+ ]
+}
