@@ -58,6 +58,21 @@ deepagents 는 그 본문을 글로만 다뤘다. 큰 칸은 `inputs/*.md` 로 �
   - `before-agent-searching-pc.png`: 고치기 전 리허설 기록(읽기만 함) — 파일 칸 값 글자만 받은 에이전트가 찾아 헤매다 사람에게 물음. 이번 결함과 상관없는 다른 실행 폴더를 살펴본 도구 호출 3줄은 공개 기록에서 뺐다(호출 수 37번에는 들어 있음, 원본은 조정자 쪽에 둠).
   - 원자료: `stage-form-file-live.json` · `.html`, `before-agent-searching.html`.
 
+- **12-18 실제 Process GPT 화면에서 처음부터 끝까지 진행한 시험(영상 회차)** — 폼 제출 → 엔진 → 이 가지 deepagents 의 에이전트 단계까지 실제 화면에서 실행했다.
+  - 화면: process-gpt-vue3 를 빌드해 `vite preview`(:5291)로 띄웠다(빌드 원본은 main 에 설정 화면 수정만 더한 `feat/mcp-import-all-servers` 작업 트리 — 이 change 와 무관). 로컬 Supabase · completion(:8197, `DEFAULT_TENANT_ID=oqtfix`) · 엔진(공용 폴링)에 붙였다.
+  - deepagents: 이 가지 코드를 폴링을 켠 상태로 :8898 에 띄웠다. 공용 deepagents(옛 코드, 폴링 켬)가 `deepagents` 할 일을 테넌트와 관계없이 가져가므로, 시험 정의의 에이전트 단계는 시험 실행기 이름을 `deepagents-sff` 로 지정하고 이 인스턴스도 그 이름으로 폴링하게 했다(`tests/live/stage_form_file_ui_server.py` — `server.AGENT_TYPE` 만 바꿨으며, 제품 코드는 수정하지 않았다).
+  - 시험 정의 · 에이전트 프로필 · 시험 엑셀: `tests/live/stage_form_file_ui_fixture.py`(가상의 회사 가나정밀 「충원 요청 검토」 — 충원 요청 접수(파일 칸) → 충원 요청 검토 에이전트).
+  - 실행: `UX_BASE_URL=… UX_ACCOUNTS=<계정 파일> SFF_XLSX=<엑셀> SFF_SHOTS=<사진 폴더> SFF_WORKSPACE=<작업 폴더>/oqtfix PW_MODULE=<playwright> node tests/live/stage_form_file_ui.mjs` → **6/6 통과**했다.
+    - 제출 뒤 다음 단계의 할 일을 시험 실행기가 가져갔다(agent_orch=deepagents-sff).
+    - 올린 엑셀이 인스턴스 작업 폴더 `inputs/files/가나정밀_2027상반기_충원요청.xlsx` 에 저장되었으며, 해시는 원본과 같았다(sha256 c26cd936…).
+    - 에이전트는 도구 호출 5번(이전 단계 산출물 조회 · ls 작업 폴더 · read_file xlsx 스킬 · ls `inputs/files` · execute openpyxl)으로 해당 경로를 열었고 `uploads/` 를 찾지 않았다. 할 일을 가져온 뒤 완료하기까지 약 18초가 걸렸다.
+    - 에이전트가 폼을 채워 단계를 완료했다(확인한 줄 5 · 증감 합계 9 · 5번 줄 사유 없음).
+    - 창 너비 1024 의 어두운 테마 · 휴대폰 너비 390 에서도 결과 화면(에이전트 작업 요약)이 열렸다.
+  - 사진 `openspec/specs/agent-step-inputs/e2e/results/stage-form-file-inputs/real-app-1218/` — PC 1280: `s01-definition` · `s02-start-form-filled` · `s03-kanban-agent-working` · `s04-agent-result` · `s05-agent-log-ls`(ls 결과에 작업 폴더 경로가 표시되었다) · `s06-result-form`, 좁은 창의 어두운 테마: `w1-result-narrow-dark`, 휴대폰: `p1-result-phone`, 원자료 `stage-form-file-ui.json`. 모두 직접 열어 확인했다.
+  - 녹화 전 탐색 회차에서 모델이 계산 오류를 넣어 둔 줄(4번 줄의 증감을 틀리게 적었다)을 맞다고 판단한 일이 있어, 시연 엑셀에는 「사유가 빈 줄」 하나만 두었다 — 이는 파일 전달과 무관한 모델의 판단 품질 문제이다.
+  - 녹화 중 확인한 문제(이 change 와 무관하며, 수정하지 않았다): vue3 의 어두운 테마에서 읽기 전용 폼 칸이 밝은 바탕에 밝은 글자로 표시되어 값이 거의 보이지 않았고(`w1`), BPMN 도구 막대가 레인 이름을 가렸다. `vite preview` 는 `/definition` · `/instance` 프록시가 화면 주소(`/definition-map` · `/instancelist/…`)까지 처리해 새로 열면 500 오류가 발생했으므로, 시험용 preview 설정에서만 index.html 로 연결했다(개발 서버에서는 spaFallbackPlugin 이 이미 처리하고 있었다).
+  - 시험 뒤 정리: 시험 정의 · 폼 · 에이전트 프로필 · 인스턴스 · 할 일 · 이벤트, 올린 시험 파일(Storage), 인스턴스 작업 폴더를 지웠다(아래 「영상」의 삭제 관련 항목).
+
 ## 확인할 것
 
 - **폼 값에 적힌 키의 소유를 서버가 대조할지(독립 검증 「물을 것」).** 이번 change 는 에이전트 저장소 도구와 같은 클라이언트 · 같은 확인에 머문다(design D6). 대조 방식(폼 제출 기록과 대조 · 업로드 키에 테넌트 앞머리)은 프론트 · 저장소 규칙 · 엔진에 걸쳐 별도 change 로 정한다. 조정자에게 보고했다.
@@ -65,7 +80,7 @@ deepagents 는 그 본문을 글로만 다뤘다. 큰 칸은 `inputs/*.md` 로 �
   - 원인 분석과 처리 방안은 조정자에게 따로 보고했고, 별도 change 로 다룬다.
   - 이 change 의 내려받기는 이번 인스턴스 폴더에만 쓰므로 이 문제를 넓히지 않는다.
 - **이 저장소의 `.gitignore` 에 `openspec/` 이 있다.** 그래서 change 폴더와 증거 사진은 `git add -f` 로 넣었다. 이 저장소에서 openspec 문서를 추적할지는 관리자가 정할 일이다. 추적하지 않기로 하면 이 PR 에서 openspec 파일만 빼면 된다.
-- **폴링까지 이어 본 처음~끝 시험은 하지 않았다.** 운영 중인 시험 랩의 deepagents(폴링 켬)를 멈추지 않기로 했기 때문이다.
+- **폴링을 포함한 전체 흐름 시험** — 12-18 에 시험 실행기 이름(`deepagents-sff`)으로 전체 흐름을 실행해 통과했다(위 「시험」). 실행기 이름을 `deepagents` 로 유지한 채 공용 폴링으로 실행하는 시험은 아직 하지 않았다. 운영 중인 시험 랩의 deepagents(폴링 켬)를 멈추지 않기로 했기 때문이다.
   - 필요한 창: 약 10~15분. 그 동안 랩의 deepagents 를 이 가지 코드로 바꿔 띄운다.
   - 시험 테넌트에서 「파일 칸이 있는 사람 단계 → 에이전트 단계」 인스턴스 하나를 돌리고, 끝나면 원래 deepagents 로 되돌린다.
 - 엑셀은 샌드박스에서 여는 방법에 기댄다. 실측에서 모델은 라이브러리를 설치하고 열었다. 샌드박스 이미지에 기본으로 넣을지는 따로 정할 일이다.
@@ -73,10 +88,23 @@ deepagents 는 그 본문을 글로만 다뤘다. 큰 칸은 `inputs/*.md` 로 �
 ## 남은 것
 
 - `[InputData]` 블록을 찾는 정규식이 `_offload_input_data` · 채팅 첨부 이미지 · `form_files` 에 따로 있다. 지식 문서 내려받기(`download_knowledge_docs`)와 파일 받기 반복문도 둘이다. 공용 함수로 모으는 일은 후속으로 남긴다(design.md 「Risks」).
-- 폴링까지 이어 본 처음~끝 시험(위 「확인할 것」의 창).
+- 실행기 이름을 `deepagents` 로 유지한 채 공용 폴링까지 포함해 전체 흐름을 시험하는 일이 남았다(위 「확인할 것」의 시간). 시험 실행기 이름으로는 12-18 에 통과했다.
 - 검증 · 2026-12-13 07:13 · 단계 A+B · 고칠 것 0 · 물을 것 1 → 곧바로 구현하는 change — 계획 검토 없이: 고칠 것은 구현자가 고치고, 물을 것은 오케스트레이터가 사용자에게 (verify.md)
 - 검증 · 2026-12-13 07:18 · 단계 A+B · 통과 (verify.md)
 
 ## 검수 요청
 
 - 검수 요청 · 2026-12-13 07:21
+
+## 영상
+
+- 데모(실제 화면 · 대역은 시험 실행기 이름뿐): https://youtu.be/ZMDiz8LKVvc (1:34, 일부 공개, 가로 1920×1080). 실제 Process GPT 화면(로컬 Supabase · completion · 엔진)에 시험 관리자로 로그인해 정의 체계도 → 「충원 요청 검토」 → 실행 → 파일 칸에 「가나정밀_2027상반기_충원요청.xlsx」 첨부 및 접수일 · 비고 · 체크포인트 입력 → 제출 → 인스턴스 칸반(검토 단계 「에이전트 작업중」) → 검토 단계의 「에이전트에 맡기기」 작업 기록(도구 호출이 하나씩 추가되었다) → 결과 · ls 결과의 `/workspace/<인스턴스>/inputs/files/…xlsx` → 에이전트가 채운 폼(확인한 줄 5 · 증감 합계 9 · 5번 줄 사유 없음)을 보여 주었다. 에이전트 단계는 이 가지 deepagents 가 맡도록 시험 실행기 이름을 `deepagents-sff` 로 지정했다(나레이션 첫 부분 · 설명에 밝혔다). 그 밖에 대역을 사용한 부분은 없다. 나레이션은 로컬 Qwen3-TTS(안치윤 복제)로 제작했다.
+- 구현 설명: https://youtu.be/mTJ-_VhoeVE (3:02, 일부 공개). 문제(리허설 기록을 다시 그린 슬라이드) → 수정 위치((b) 색인 대신 (c) 작업 폴더를 선택한 내용을 담은 표) → 구성(새 모듈 form_files.py · executor) → 흐름(바꾸기 전 · 뒤 · 실패) → 새로 정한 내용 · 독립 검토에서 수정한 내용을 담은 표 → 실제 화면(시험 사진 s02 · s05 · s06 · p1 확대) → 시험 결과 · 수행하지 않은 항목 → 맺음 순서로 설명했다. 나레이션은 로컬 Qwen3-TTS 로 제작했다.
+- 원본 폴더: `pgpt-pro/demo/product/stage-form-file-inputs-demo-ko/`(녹화는 `tests/live/stage_form_file_ui.mjs` 를 `REC_DIR` 로 실행하면서 진행했다 — 한 번의 실행으로 시험과 녹화를 함께 했다) · `pgpt-pro/demo/explain/`(slug `stage-form-file-inputs-ko`)이다.
+- 장면 사진: `openspec/specs/agent-step-inputs/e2e/results/stage-form-file-inputs-demo-ko-frame-01~05.webp`(접수 폼 · 칸반 · 작업 기록 · 작업 폴더 경로 · 채운 폼). 시험 사진은 `stage-form-file-inputs/real-app-1218/` 에 있다(위 「시험」).
+- 12-15 공장 회차 영상(시험 결과 화면 사진 + macOS 목소리)은 쓰지 않았다. 해당 영상의 로컬 사본(`factory-1215/media/stage-form-file-inputs/`)은 제작 파일 삭제 대상이다.
+
+## 영상 요청
+
+- 영상 요청 · 2026-12-18 04:11 · PO · (글 없음)
+- 영상 · 2026-12-18 21:13 · 만드는 중 · 에이전트가 실제 앱 화면으로 녹화(12-17 규칙)
