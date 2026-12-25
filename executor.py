@@ -30,6 +30,7 @@ from typing_extensions import override
 
 from core.agents.agent import build_agent, resolve_skill_sources
 from core.agents.steering import SteeringMiddleware
+from core.agents.form_files import ATTACHED_PREFIX, stage_form_files
 from core.bpm.tools import set_process_context
 from core.storage.checkpointer import (
     get_async_postgres_checkpointer,
@@ -1111,9 +1112,20 @@ def _instance_ws_dir(instance_id: str, subdir: str):
     return root / subdir
 
 
-def _offload_input_data(text: str, instance_id: str) -> str:
+# 폼 파일 칸의 파일을 작업 폴더에 내려받아 둔 경우의 안내 — 「첨부 파일 … →」 는 엑셀 · PDF 같은 원본이라
+# read_file(글 파일용)로 읽으면 깨진다. 처음 실행(_offload_input_data)과 피드백 재작업(_build_rework_message)이 같은 글을 쓴다.
+_ATTACHMENT_NOTE = (
+    f"「{ATTACHED_PREFIX} … →」 항목은 앞 단계에서 올린 파일을 이번 인스턴스 작업 폴더에 내려받아 둔 것입니다. "
+    "그 경로의 파일을 직접 여세요 — 엑셀 · 한글 · PDF 같은 파일은 read_file 대신 형식에 맞는 방법"
+    "(문서 구조 추출 도구나 셸)으로 엽니다. 다른 곳에서 같은 파일을 찾지 마세요."
+)
+
+
+def _offload_input_data(text: str, instance_id: str, attachments: int = 0) -> str:
     """[InputData] 섹션의 큰 필드(≥ 500B)를 workspace 파일로 오프로드하고 참조 텍스트로 교체한다.
 
+    attachments: 앞서 `_stage_input_files` 가 작업 폴더로 내려받아 둔 폼 파일 수.
+    1 이상이면 머리 안내에 「첨부 파일」 항목을 여는 법을 함께 적는다.
     실패 시 원본 텍스트를 그대로 반환한다(best-effort).
     """
     if not isinstance(text, str) or "[InputData]" not in text:
@@ -1171,16 +1183,72 @@ def _offload_input_data(text: str, instance_id: str) -> str:
                 else:
                     lines.append(f"- {field_name}: {raw}")
 
-        lines[1] = (
-            "큰 항목은 파일로 저장했습니다. 「→ 경로」로 표시된 항목만 read_file 로 읽고, 나머지는 아래 값을 그대로 쓰세요."
-            if offloaded
-            else "이전 단계에서 입력한 값입니다. 파일이 아니므로 read_file 로 읽지 말고 아래 값을 그대로 쓰세요."
-        )
+        if attachments:
+            # 폼 파일 칸의 파일을 내려받아 둔 경우 — 「첨부 파일 … →」 는 엑셀 · PDF 같은 원본이라
+            # read_file(글 파일용)로 읽으면 깨진다. 여는 법을 함께 적는다.
+            lines[1] = (
+                ("큰 항목은 파일로 저장했습니다. 「→ 경로」로 표시된 .md 항목은 read_file 로 읽으세요. " if offloaded else "")
+                + _ATTACHMENT_NOTE
+                + " 나머지는 아래 값을 그대로 쓰세요."
+            )
+        else:
+            lines[1] = (
+                "큰 항목은 파일로 저장했습니다. 「→ 경로」로 표시된 항목만 read_file 로 읽고, 나머지는 아래 값을 그대로 쓰세요."
+                if offloaded
+                else "이전 단계에서 입력한 값입니다. 파일이 아니므로 read_file 로 읽지 말고 아래 값을 그대로 쓰세요."
+            )
         replacement = "\n".join(lines)
         return text[: m.start()] + replacement + text[m.end():]
     except Exception:
         logger.warning("_offload_input_data 실패 — 원본 텍스트 유지", exc_info=True)
         return text
+
+
+def _download_form_file(bucket: str, key: str) -> bytes:
+    """폼 파일 칸이 올린 Storage 파일을 내려받는다(에이전트 도구와 같은 anon 저장소 클라이언트)."""
+    from core.storage.db import get_storage_supabase
+
+    return get_storage_supabase().storage.from_(bucket).download(key)
+
+
+def _stage_input_files(text: str, instance_id: str) -> tuple[str, int]:
+    """[InputData] 의 폼 파일 칸 파일을 이번 인스턴스 작업 폴더 inputs/files/ 로 내려받는다.
+
+    칸 값(저장소 경로)을 작업 폴더 경로 글로 바꾼 본문과, 내려받은 파일 수를 돌려준다.
+    파일이 없거나 실패하면 본문을 그대로(또는 실패를 적은 채로) 돌려준다 — 단계 실행은 멈추지 않는다.
+    """
+    if not isinstance(text, str) or "[InputData]" not in text:
+        return text, 0
+    try:
+        dir_inputs = _instance_ws_dir(instance_id, "inputs")
+        container_base = (
+            f"/workspace/{_sanitize_ws_name(instance_id, 64)}/inputs" if instance_id else "/workspace/inputs"
+        )
+        new_text, staged = stage_form_files(text, dir_inputs, container_base, _download_form_file)
+        if staged:
+            logger.info(
+                "폼 파일 내려받기 | instance=%s 성공=%d 실패=%d",
+                instance_id, sum(1 for s in staged if s.ok), sum(1 for s in staged if not s.ok),
+            )
+        return new_text, sum(1 for s in staged if s.ok)
+    except Exception:
+        logger.warning("_stage_input_files 실패 — 원본 텍스트 유지", exc_info=True)
+        return text, 0
+
+
+def _build_rework_message(feedback: str, original_query: str, instance_id: str, stage_files: bool) -> str:
+    """피드백 재작업(FB_REQUESTED) 메시지 — 최근 피드백 + 원본 작업 지시.
+
+    원본 지시의 앞 단계 폼 파일 칸도 처음 실행과 같이 작업 폴더 경로로 바꿔 적는다(같은 파일이 이미 있으면 그대로 씀).
+    """
+    staged = 0
+    if stage_files and original_query:
+        original_query, staged = _stage_input_files(original_query, instance_id)
+    return (
+        f"[재작업 요청 — 피드백]\n{feedback}"
+        + (f"\n\n[원본 작업 지시]\n{original_query}" if original_query else "")
+        + (f"\n\n[첨부 파일 안내]\n{_ATTACHMENT_NOTE}" if staged else "")
+    )
 
 
 def _save_step_output(text: str, instance_id: str, activity_id: str) -> None:
@@ -1686,9 +1754,8 @@ class DeepAgentExecutor(AgentExecutor):
         input_images: list[str] = []
         if _latest_feedback_content:
             _original_query = str(context.get_user_input() or "").strip()
-            user_message = (
-                f"[재작업 요청 — 피드백]\n{_latest_feedback_content}"
-                + (f"\n\n[원본 작업 지시]\n{_original_query}" if _original_query else "")
+            user_message = await asyncio.to_thread(
+                _build_rework_message, _latest_feedback_content, _original_query, instance_id, not is_chat
             )
         else:
             _raw_message = str(context.get_user_input() or "")
@@ -1703,7 +1770,14 @@ class DeepAgentExecutor(AgentExecutor):
                         "채팅 첨부 이미지 | task_id=%s 실음=%d 실패=%d",
                         task_id, len(input_images), _failed_images,
                     )
-            _base_message = _offload_input_data(_raw_message, instance_id)
+            _staged_count = 0
+            if not is_chat:
+                # 앞 단계 폼 파일 칸의 파일을 작업 폴더로 내려받아 두고 그 칸을 경로로 바꿔 적는다.
+                # 안 하면 에이전트는 저장소 경로 글자만 받아 없는 파일을 찾아 헤맨다.
+                _raw_message, _staged_count = await asyncio.to_thread(
+                    _stage_input_files, _raw_message, instance_id
+                )
+            _base_message = _offload_input_data(_raw_message, instance_id, attachments=_staged_count)
             if is_chat:
                 _slash_skill, _stripped_message = extract_skill_command(_base_message)
                 if _slash_skill:
