@@ -23,7 +23,8 @@ import core.agents.agent as agent_mod
 import core.llm.mcp as mcp_mod
 import executor as executor_mod
 from core.bpm import tools as bpm
-from core.bpm.case_access import CaseViewer, current_viewer, reset_case_viewer, set_case_viewer, verified_person_id
+from core.bpm.case_access import CaseViewer, current_viewer, reset_case_viewer, set_case_viewer
+from core.identity import verified_claims
 
 ANA = "00000000-0000-0000-0000-0000000000a1"
 BEN = "00000000-0000-0000-0000-0000000000b2"
@@ -367,9 +368,9 @@ def _token(person, secret=SECRET, exp=3600):
 
 
 def test_the_person_comes_from_a_verified_token(jwt_secret):
-    assert verified_person_id(_token(ANA)) == ANA
+    assert verified_claims(_token(ANA))["sub"] == ANA
     for bad in (None, "", "not-a-token", _token(ANA, exp=-10), _token(ANA, secret="another-secret-0123456789abcdef-32b")):
-        assert verified_person_id(bad) == ""
+        assert verified_claims(bad) == {}
 
 
 class _Stop(Exception):
@@ -416,6 +417,7 @@ async def _viewers_of(monkeypatch, contexts):
         raise _Stop
 
     monkeypatch.setattr(executor_mod, "resolve_root_agent", stop)
+    monkeypatch.setattr("core.identity._member", lambda *_a: {})
     await asyncio.gather(*(one(n, c) for n, c in contexts.items()))
     assert all(here == in_thread for here, in_thread in seen.values())
     return {n: v[0] for n, v in seen.items()}

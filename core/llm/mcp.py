@@ -31,6 +31,8 @@ _HIDDEN_MCP_TOOLS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextV
 _HIDDEN_MCP_SERVERS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar("hidden_mcp_servers", default=frozenset())
 # 이 요청 사용자의 토큰 — 프롬프트에 싣지 않고, 도구가 인자(`user_jwt`)로 받는 MCP 도구에만 서버가 채워 넣는다.
 _REQUEST_USER_JWT: contextvars.ContextVar[str] = contextvars.ContextVar("request_user_jwt", default="")
+# 이 대화의 사용자(user_uid · user_email · username). 업무 단계 실행에서는 비어 있다.
+_REQUEST_PERSON: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar("request_person", default={})
 _HIDDEN_MAX = 50
 # 요청마다 「이것만 쓴다」는 허용 목록(요청 metadata.allowed_tool_servers · allowed_tools). 키가 목록으로 오면 켜지고(빈 목록이면
 # 아무것도 허용하지 않는다), 오지 않으면 None — 지금처럼 모든 도구. 켜지면 그 턴의 도구는 허용한 MCP 서버의 도구와 이름으로 허용한
@@ -121,6 +123,14 @@ def reset_hidden_servers(token: contextvars.Token) -> None:
     _HIDDEN_MCP_SERVERS.reset(token)
 
 
+def set_request_person(person: dict[str, str]) -> contextvars.Token:
+    return _REQUEST_PERSON.set(dict(person))
+
+
+def reset_request_person(token: contextvars.Token) -> None:
+    _REQUEST_PERSON.reset(token)
+
+
 def set_request_user_jwt(jwt: str | None) -> contextvars.Token:
     return _REQUEST_USER_JWT.set(str(jwt or ""))
 
@@ -179,10 +189,15 @@ def hide_tools(tools: list, hidden: frozenset[str] | None = None) -> list:
 # 도구가 인자로 받는 사용자 자격증명. 모델이 값을 알 필요가 없도록 모델에 보이는 스키마에서 빼고, 부를 때 서버가 이 요청의
 # 값을 넣는다(예: process-gpt-mcp 의 execute_process(user_jwt=…)). 자격증명은 프롬프트에 싣지 않는다.
 _CREDENTIAL_ARGS = ("user_jwt",)
+# 그런 도구가 함께 받는 사용자 값. 대화에서는 모델이 아니라 시스템이 로그인한 사람으로 채운다(core/identity.py).
+# `user_jwt` 를 받지 않는 도구의 같은 이름 인자는 다른 뜻(초대할 사람의 메일 등)일 수 있어 건드리지 않는다.
+_PERSON_ARGS = ("user_uid", "user_email", "username")
 
 
-def inject_user_credentials(tool: Any, jwt: str) -> Any:
-    """`user_jwt` 인자를 받는 MCP 도구를, 그 인자를 모델에게서 숨기고 서버가 채우는 도구로 바꾼다. 해당 없으면 그대로."""
+def inject_user_credentials(tool: Any, jwt: str, person: dict[str, str] | None = None) -> Any:
+    """`user_jwt` 인자를 받는 MCP 도구를, 그 인자를 모델에게서 숨기고 서버가 채우는 도구로 바꾼다. 해당 없으면 그대로.
+
+    person(로그인한 사람)을 주면 그 도구의 사용자 값(_PERSON_ARGS)도 같은 방식으로 채운다."""
     schema = getattr(tool, "args_schema", None)
     coroutine = getattr(tool, "coroutine", None)
     if not isinstance(schema, dict) or coroutine is None:
@@ -191,6 +206,10 @@ def inject_user_credentials(tool: Any, jwt: str) -> Any:
     keys = [k for k in _CREDENTIAL_ARGS if k in props]
     if not keys:
         return tool
+    filled = dict.fromkeys(keys, jwt)
+    if (person or {}).get("user_uid"):
+        keys += [k for k in _PERSON_ARGS if k in props]
+        filled.update({k: person[k] for k in _PERSON_ARGS if k in props and person.get(k)})
     from typing import Annotated, Optional
 
     from langchain_core.tools import InjectedToolArg, StructuredTool
@@ -200,7 +219,7 @@ def inject_user_credentials(tool: Any, jwt: str) -> Any:
         shown["required"] = [r for r in schema["required"] if r not in keys]
 
     async def call(runtime=None, **arguments):
-        return await coroutine(runtime=runtime, **{**arguments, **{k: jwt for k in keys}})
+        return await coroutine(runtime=runtime, **{**{k: v for k, v in arguments.items() if k not in keys}, **filled})
 
     # Real objects, not strings: this module has `from __future__ import annotations`, so a written annotation would be the
     # string "Annotated[…]", and LangGraph's ToolNode resolves it against this module's globals (get_type_hints) — where
@@ -363,7 +382,7 @@ async def _load_mcp_tools_grouped(
             tools = [mark_mcp_server(t, name) for t in use_local_case_tools(tools)]
             jwt = _REQUEST_USER_JWT.get()
             if jwt:
-                tools = [inject_user_credentials(t, jwt) for t in tools]
+                tools = [inject_user_credentials(t, jwt, _REQUEST_PERSON.get()) for t in tools]
             allowed = (tool_filters or {}).get(name)
             if allowed:
                 before = len(tools)

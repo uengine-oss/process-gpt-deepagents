@@ -6,6 +6,7 @@ canSeeInstance — 건 목록 · 프로세스 보드 · 건 화면이 모두 이
     회사 관리자(users.is_admin)  또는  그 건의 참여자(participants)  또는  그 건에 단계(todolist)를 맡은 사람
 
 이 볼 수 있다. 버린 건(is_deleted)은 목록에 나오지 않는다. 화면의 기준이 바뀌면 여기도 함께 바꾼다.
+도구 서버 process-gpt-mcp 의 case_access.py(process-gpt-base-agent-langchain-react 저장소)도 같은 규칙이라 함께 바꾼다.
 
 실행마다 조회 기준은 둘 중 하나다. 실행기(executor)가 턴을 시작할 때 정하고, 모델은 정하지 못한다.
   - 대화: 말을 건 사람(검증된 토큰의 사용자)
@@ -15,11 +16,8 @@ canSeeInstance — 건 목록 · 프로세스 보드 · 건 화면이 모두 이
 from __future__ import annotations
 
 import contextvars
-import logging
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional
-
-logger = logging.getLogger(__name__)
 
 #: `in` 조건 하나에 넣는 id 수(주소 길이 한도) · 한 번에 읽는 행 수(PostgREST 기본 상한)
 _CHUNK = 100
@@ -47,23 +45,6 @@ def reset_case_viewer(token: contextvars.Token) -> None:
 
 def current_viewer() -> CaseViewer:
     return _viewer.get()
-
-
-def verified_person_id(user_jwt: Optional[str]) -> str:
-    """토큰을 검증해 얻은 사용자 id. 확인하지 못하면 빈 문자열(→ 건 조회 거절).
-
-    채팅 경로의 가드가 이미 검증한 토큰이라 보통 SDK 캐시에 걸린다. 서명 키를 받아 올 수 있어 스레드에서 부른다.
-    """
-    token = str(user_jwt or "").strip()
-    if not token:
-        return ""
-    from processgpt_agent_sdk import tenant_auth
-
-    try:
-        return str(tenant_auth.verify_token(token).get("sub") or "").strip()
-    except Exception as e:  # noqa: BLE001 - 확인하지 못한 사람은 모르는 사람이다
-        logger.warning("대화한 사람을 확인하지 못했습니다: %s", type(e).__name__)
-        return ""
 
 
 def _chunks(ids: Iterable[str]) -> list[list[str]]:
