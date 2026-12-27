@@ -271,6 +271,28 @@ Process GPT Lite 의 「더 높은 모델로」가 쓴다. 표의 꼴과 확인�
 - 표가 없으면 `LLM_MODEL` 을 쓴다. 표가 맞지 않으면(서명 · 기한 · 다른 사람 · 다른 대화 · 목록에 없는 모델) 돌리지 않고 오류로 끝낸다.
 - `tool_start` 사건에는 MCP 도구가 스스로 읽기 전용인지 밝힌 경우에만 `read_only` 가 실린다.
 
+## 요청한 사람의 모델 열쇠(X-LLM-Key)
+
+채팅 요청의 머리에 LiteLLM 가상 키를 `X-LLM-Key` 로 보내면, 그 요청의 모델 호출(루트 · 서브에이전트 · 팀 고르기)이 모두 그 열쇠로 나간다
+(`core/llm/request_key.py`). 쓴 양과 한도가 그 사람과 회사의 것이 된다. 꼬리표는 `X-LLM-Tags`(쉼표로 이음)로 함께 보낼 수 있고, 본문의
+`metadata.llm_tags` 와 합쳐진다. Process GPT Lite 가 `PRO_LLM_KEYS=litellm` 일 때 두 머리를 보낸다.
+
+- 머리가 없으면 `LLM_PROXY_API_KEY` 를 쓴다.
+- 머리가 있으면 그 열쇠만 쓴다. 한도에 닿거나 열쇠가 거절되면 서버의 열쇠로 바꾸지 않고 그 일을 끝낸다. `LLM_PROXY_URL` 이 없으면 거절한다.
+- 「요청마다 모델 고르기」로 고른 모델도 그 사람의 열쇠로 부른다. 그 열쇠가 그 모델을 쓸 수 있어야 한다.
+- 에이전트에 따로 정한 모델은 이때 쓰지 않는다. 서브에이전트도 이 요청의 모델로 돈다.
+- 꼴이 다른 열쇠(`sk-` 로 시작하는 영문 · 숫자 · `_` · `-` 가 아닌 값, 두 번 온 머리)는 아무 일도 하기 전에 400 으로 거절한다.
+- 열쇠는 저장하지 않는다. 다음 요청은 열쇠를 다시 보내야 한다.
+- 이 서비스 앞의 중계 서버는 두 머리를 그대로 넘겨야 한다.
+
+끝난 까닭은 스트림의 `error` 사건에서 구분한다.
+
+| 까닭 | `code` | `error` 글에 든 이름 |
+|---|---|---|
+| 한도에 닿음 | `quota_exceeded` | `BudgetExceededError` |
+| 이 열쇠로 쓸 수 없는 모델 | `model_not_allowed` | `Error code: 403` |
+| 열쇠를 받아들이지 않음 | `llm_key_refused` | `Error code: 401` |
+
 ## 모델 호출의 사용량 꼬리표(LiteLLM)
 
 채팅 요청의 `metadata` 에 `llm_tags`(꼬리표 목록)를 넣으면, 그 요청 동안 만드는 모델(루트 · 서브에이전트 · 팀 고르기)이 LiteLLM 에
@@ -282,7 +304,7 @@ Process GPT Lite 의 「더 높은 모델로」가 쓴다. 표의 꼴과 확인�
 {"metadata": {"llm_tags": ["feature:mission", "job:schedule_run", "tenant:uengine", "user:8f0c2a8e-3b1d-4c55-9a7e-1f2d3c4b5a6e"]}}
 ```
 
-- 꼬리표는 `feature:` · `job:` · `project:` · `tenant:` · `user:` · `run:`(실행 하나의 비용) 여섯 가지만, 값은 id 나 정해진 낱말(영문 · 숫자 · `.` `_` `-`, 쉼표 ·
+- 꼬리표는 `feature:` · `job:` · `project:` · `tenant:` · `user:` · `run:`(실행 하나의 비용) · `pool:`(회사의 추가 사용량으로 나간 호출) 일곱 가지만, 값은 id 나 정해진 낱말(영문 · 숫자 · `.` `_` `-`, 쉼표 ·
   공백 · `@` 없음)만 받는다. 꼴이 아니면 다듬지 않고 버린다.
 - 사람은 `user:<id>` 꼬리표다(사람이 없으면 Lite 가 `user:system`). LiteLLM 의 end user(`x-litellm-end-user-id` · `user` 필드)는 대지 않는다
   (2026-12-13 사용자 결정): 운영은 가상 키 하나를 여러 서비스가 같이 쓰고, LiteLLM v1.82.3 은 end user 를 대지 않은 호출에 그 키가

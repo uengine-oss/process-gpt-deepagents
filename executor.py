@@ -101,7 +101,8 @@ from core.llm.mcp import (
     set_request_user_jwt,
 )
 from core.llm.model_ticket import model_from_metadata, reset_request_model, set_request_model
-from core.llm.usage_tags import labels_from_metadata, reset_llm_labels, set_llm_labels
+from core.llm.request_key import RequestKeyError, request_header_tags
+from core.llm.usage_tags import labels_from_metadata, merge_labels, reset_llm_labels, set_llm_labels
 from core.skills.git_skill_fetcher import prefetch_git_skills
 from core.skills.local_system_skills import seed_local_system_skills
 from core.skills.skills import add_skill_reload_inputs, resolve_slash_skill
@@ -1703,7 +1704,8 @@ class DeepAgentExecutor(AgentExecutor):
         set_hidden_servers(_hidden_servers)
         # 이 요청의 LiteLLM 사용량 꼬리표(metadata.llm_tags — 사람은 user:<id> 꼬리표, Lite change llm-usage-tags): 아래에서 만드는
         # 모델(루트 · 서브에이전트 · 팀 고르기)의 머리에 실린다(core/llm/usage_tags.py · core/llm/model.py)
-        set_llm_labels(labels_from_metadata(metadata))
+        # 머리(X-LLM-Tags)로 온 꼬리표도 함께 — 추가 사용량으로 나간 일의 pool:extra 는 머리에만 있다(core/llm/request_key.py)
+        set_llm_labels(merge_labels(request_header_tags(), labels_from_metadata(metadata)))
         if _hidden_tools or _hidden_servers:
             logger.info("이 요청에서 숨길 MCP 도구: %s · 서버: %s | room=%s", sorted(_hidden_tools), sorted(_hidden_servers), context_id)
         # 이 요청에서 쓸 도구만(metadata.allowed_tool_servers · allowed_tools): 하나라도 목록이면 그 턴의 도구는 허용한 MCP
@@ -3069,11 +3071,20 @@ class DeepAgentExecutor(AgentExecutor):
                         "오류 메시지 chats 저장 실패 | room_id=%s", chat_room_id, exc_info=True
                     )
 
+            # 한도에 닿아 멈춘 일은 만든 파일을 남긴다 — 이어서 하는 턴이 다른 파드에서 돌아도 읽을 수 있게 성공한 턴처럼 올린다.
+            if isinstance(e, RequestKeyError) and is_chat and chat_room_id and tenant_id:
+                try:
+                    await _sync_room_workspace(tenant_id, chat_room_id, worktree_state, room_files_before)
+                except Exception:
+                    logger.warning("워크스페이스 동기화 실패(무시) | room_id=%s", chat_room_id, exc_info=True)
+
             # 채팅: error 타입으로 보내야 drain_sse_queue 가 스트림을 종료하고
             # 프론트 onError 가 발동해 오류를 화면에 표시한다(무한 "생각 중..." 방지).
             if streamer:
+                # 요청의 열쇠로 모델을 쓸 수 없어 끝났으면(한도 · 거절) 까닭의 이름을 함께 — 다른 오류와 구분한다
+                _code = {"code": e.code} if isinstance(e, RequestKeyError) else {}
                 await streamer.send_json(
-                    {"type": "error", "content": error_text, "error": error_text}
+                    {"type": "error", "content": error_text, "error": error_text, **_code}
                 )
 
         return None
