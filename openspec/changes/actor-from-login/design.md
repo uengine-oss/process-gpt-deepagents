@@ -7,11 +7,12 @@
 
 - Goals
   - 채팅에서 하는 일의 사용자를 한 자리에서, 로그인으로 정한다.
-  - 도구 서버의 건 찾기가 채팅과 같은 건을 돌려준다.
+  - 도구 서버의 건 찾기가 채팅과 같은 건을 돌려주고, 일을 새로 만드는 도구가 같은 사람을 쓴다.
+  - 스킬 API 가 남기는 작성자와 요청자가 같은 사람이다.
   - 사람 없이 도는 업무 단계 실행은 그대로다.
 - Non-Goals
   - 데이터베이스 권한 규칙, 공통 부품(process-gpt-agent-sdk).
-  - 도구 서버의 다른 도구. 요청이 정한 도구 서버의 몫이 건 찾기라서 넣지 않았고, 후속 작업으로 둔다.
+  - 프로세스 실행 엔진(process-gpt-completion)의 API.
 
 ## Decisions
 
@@ -53,6 +54,20 @@ SDK 의 가드에서 본문의 사용자를 고쳐 쓰는 안도 있다. 그러�
 
 `user_uid` 인자는 남겨 두고 쓰지 않는다. 지우면 예전 호출부의 호출이 인자 오류로 실패한다.
 
+### D6. 도구 서버에서 일을 새로 만드는 도구
+
+`execute_process` · `create_pdf2bpmn_workitem` · `create_consulting_process_workitem` 은 시작하기 전에 `user_jwt` 로 `users` 의 자기 행을 읽어 사람을 정한다. PostgREST 가 이때 토큰을 확인한다. 사람이 정해지지 않으면 아무것도 만들지 않는다. 메일과 이름도 그 행에서 온다. 호출부가 준 `username` 은 같은 사람일 때만 보여 줄 이름으로 쓴다. 호출마다 조회가 하나 는다.
+
+역할 배정(`role_mappings`)은 시작하는 사람이 단계를 맡길 사람을 고르는 값이라 그대로 둔다. 토큰 없이 부르는 호출은 전부터 시작할 수 없었고, 같은 안내를 받는다.
+
+### D7. 스킬 API 의 작성자와 요청자
+
+라우트 가드가 확인한 사용자(`request_user_id`)로 정하고, 이름과 메일은 `users` 에서 읽는다(`core/identity.py` 의 `request_actor`). 본문의 `author_*` · `requester_*` 는 받되 쓰지 않는다. 채팅(D1)과 달리 본문의 이름을 쓰지 않는 까닭은 커밋 기록에 남는 값이고, 화면이 보내는 본문에 비교할 사용자 id 가 없기 때문이다. `users` 를 읽지 못하면 요청자는 id 만 남고 커밋은 저장소 계정으로 남는다.
+
+### D8. 시험의 접속 정보
+
+SDK 는 불러올 때 상위 폴더의 `.env` 까지 찾아 읽는다. `tests/conftest.py` 가 어떤 모듈보다 먼저 그 읽기를 끄고 DB 주소를 닿지 않는 곳으로 고정한다. 실제 PostgREST 시험은 자기 컨테이너 주소를 `CASE_LOOKUP_POSTGREST_URL` 로 받을 때만 돈다.
+
 ## 여러 사용자 · 여러 대
 
 사용자 값은 contextvars 로 요청(asyncio task)마다 나뉘고, 요청마다 새로 정한다. 건 조회 기준과 도구 서버 인자의 값은 끝나면 되돌린다. 서버에 남는 상태가 없어 어느 파드가 받아도 같다. 토큰 검증은 가드의 캐시에 걸리고, `users` 조회는 본문의 사용자가 다르거나 토큰에 메일이 없을 때만 한 번 더 나간다. 도구 서버는 목록 한 번에 조회가 1번에서 3~4번으로 는다.
@@ -62,7 +77,7 @@ SDK 의 가드에서 본문의 사용자를 고쳐 쓰는 안도 있다. 그러�
 ```mermaid
 classDiagram
   class Actor { id; email; name }
-  class identity { chat_actor(토큰, 회사, 본문 값) Actor }
+  class identity { chat_actor(토큰, 회사, 본문 값) Actor; request_actor(확인된 id, 회사) Actor }
   class DeepAgentExecutor { _execute() }
   class CaseViewer { person_id; own_case_id }
   class 요청별값 { 스킬 도구의 사용자; user_context; _REQUEST_PERSON }
@@ -96,10 +111,12 @@ flowchart LR
   I --> S[스킬 등록 · 발행]
   I --> L[건 조회]
   I --> M[도구 서버 인자]
+  H[화면의 스킬 API] --> R[커밋 작성자 · 병합 요청자<br/>request_actor]
   W[업무 단계 실행] --> A[단계의 담당]
   M --> T[process-gpt-mcp]
   O[다른 에이전트] --> T
   T --> D[같은 기준의 건]
+  T --> N[로그인한 사람으로 새 일]
 ```
 
 ## 병합과 반영 순서
@@ -108,4 +125,4 @@ flowchart LR
 2. 이 change
 3. 도구 서버 PR. 병합 → PyPI 0.3.3 → 이미지의 고정 판 → k8s
 
-2와 3은 서로 기다리지 않아도 된다. 이 서비스는 도구 서버의 건 찾기 대신 자기 도구를 쓴다. 다만 이 서비스는 `uvx process-gpt-mcp` 를 판 고정 없이 부르므로, 0.3.3 을 올리면 새로 뜨는 파드부터 그 판을 받을 수 있다. 되돌릴 때는 PyPI 에서 0.3.3 을 내리고(yank) 이미지의 고정 판을 0.3.2 로 둔다.
+2와 3은 서로 기다리지 않아도 된다. 이 서비스는 도구 서버의 건 찾기와 프로세스 시작 대신 자기 도구를 쓴다. 다만 이 서비스는 `uvx process-gpt-mcp` 를 판 고정 없이 부르므로, 0.3.3 을 올리면 새로 뜨는 파드부터 그 판을 받을 수 있다. 되돌릴 때는 PyPI 에서 0.3.3 을 내리고(yank) 이미지의 고정 판을 0.3.2 로 둔다.
