@@ -23,8 +23,8 @@ import contextvars
 import re
 from typing import Any
 
-# feature · job · project · tenant · user 다섯 가지, 값은 id 나 정해진 낱말(쉼표 · 공백 · @ 없음)
-_TAG = re.compile(r"^(feature|job|project|tenant|user):[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# feature · job · project · tenant · user · run(실행 하나의 비용 — Lite change raise-model-and-learn) 여섯 가지, 값은 id 나 정해진 낱말(쉼표 · 공백 · @ 없음)
+_TAG = re.compile(r"^(feature|job|project|tenant|user|run):[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MAX_TAGS = 8
 
 _LABELS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("llm_labels", default=())

@@ -255,6 +255,22 @@ curl -s localhost:8888/mcp/common
 #  "max_list_names": 50}
 ```
 
+## 요청마다 모델 고르기(서명된 표)
+
+채팅 요청의 `metadata.model_ticket` 에 서명된 표를 넣으면 그 요청만 다른 모델로 돈다(루트 · 서브에이전트 · 팀 고르기 모두).
+Process GPT Lite 의 「더 높은 모델로」가 쓴다. 표의 꼴과 확인하는 것은 `core/llm/model_ticket.py` 머리말에 있다.
+
+| 설정 | 뜻 | 기본값 |
+|---|---|---|
+| `MODEL_TICKET_SECRET` | 서명 비밀(32자 이상, 보내는 쪽과 같은 값) | 빈 값 = 꺼짐 |
+| `MODEL_ALLOW_LIST` | 고를 수 있는 모델 이름(쉼표로 이음) | 빈 값 = 꺼짐 |
+| `MODEL_RESPONSES_LIST` | 그 가운데 `/v1/responses` 로 부를 모델 | 빈 값 |
+
+- 켜져 있으면 `GET /mcp/common` 의 `capabilities` 에 `model_ticket` 이 있고 `models` 에 지금 모델과 고를 수 있는 모델이 있다. 클라이언트는
+  이것을 보고 표를 보낸다. 예전 서비스는 표를 모르므로, 확인하지 않고 보내면 기본 모델로 돈다.
+- 표가 없으면 `LLM_MODEL` 을 쓴다. 표가 맞지 않으면(서명 · 기한 · 다른 사람 · 다른 대화 · 목록에 없는 모델) 돌리지 않고 오류로 끝낸다.
+- `tool_start` 사건에는 MCP 도구가 스스로 읽기 전용인지 밝힌 경우에만 `read_only` 가 실린다.
+
 ## 모델 호출의 사용량 꼬리표(LiteLLM)
 
 채팅 요청의 `metadata` 에 `llm_tags`(꼬리표 목록)를 넣으면, 그 요청 동안 만드는 모델(루트 · 서브에이전트 · 팀 고르기)이 LiteLLM 에
@@ -266,7 +282,7 @@ curl -s localhost:8888/mcp/common
 {"metadata": {"llm_tags": ["feature:mission", "job:schedule_run", "tenant:uengine", "user:8f0c2a8e-3b1d-4c55-9a7e-1f2d3c4b5a6e"]}}
 ```
 
-- 꼬리표는 `feature:` · `job:` · `project:` · `tenant:` · `user:` 다섯 가지만, 값은 id 나 정해진 낱말(영문 · 숫자 · `.` `_` `-`, 쉼표 ·
+- 꼬리표는 `feature:` · `job:` · `project:` · `tenant:` · `user:` · `run:`(실행 하나의 비용) 여섯 가지만, 값은 id 나 정해진 낱말(영문 · 숫자 · `.` `_` `-`, 쉼표 ·
   공백 · `@` 없음)만 받는다. 꼴이 아니면 다듬지 않고 버린다.
 - 사람은 `user:<id>` 꼬리표다(사람이 없으면 Lite 가 `user:system`). LiteLLM 의 end user(`x-litellm-end-user-id` · `user` 필드)는 대지 않는다
   (2026-12-13 사용자 결정): 운영은 가상 키 하나를 여러 서비스가 같이 쓰고, LiteLLM v1.82.3 은 end user 를 대지 않은 호출에 그 키가

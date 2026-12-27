@@ -100,6 +100,7 @@ from core.llm.mcp import (
     set_hidden_tools,
     set_request_user_jwt,
 )
+from core.llm.model_ticket import model_from_metadata, reset_request_model, set_request_model
 from core.llm.usage_tags import labels_from_metadata, reset_llm_labels, set_llm_labels
 from core.skills.git_skill_fetcher import prefetch_git_skills
 from core.skills.local_system_skills import seed_local_system_skills
@@ -1457,13 +1458,15 @@ class DeepAgentExecutor(AgentExecutor):
 
     @override
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> dict | None:
-        # 요청마다 정하는 값(허용 · 숨길 도구와 서버, 도구에 채울 사용자 토큰, 모델 호출의 사용량 꼬리표)은 이 요청이 끝나면 되돌린다
+        # 요청마다 정하는 값(허용 · 숨길 도구와 서버, 도구에 채울 사용자 토큰, 모델 호출의 사용량 꼬리표와 모델)은 이 요청이 끝나면 되돌린다
         tokens = (set_hidden_tools(frozenset()), set_hidden_servers(frozenset()), set_request_user_jwt(""))
         allowed = set_allowed(None, None)
         labels = set_llm_labels(())
+        model = set_request_model("")
         try:
             return await self._execute(context, event_queue)
         finally:
+            reset_request_model(model)
             reset_llm_labels(labels)
             reset_allowed(allowed)
             reset_request_user_jwt(tokens[2])
@@ -1521,6 +1524,18 @@ class DeepAgentExecutor(AgentExecutor):
         # extras["metadata"] 안에 들어온다. worklist 경로는 extras 최상위/draft 에 둔다.
         # 두 위치를 모두 확인해 채팅에서도 HITL resume 이 트리거되게 한다.
         metadata = extras.get("metadata", {}) if isinstance(extras.get("metadata"), dict) else {}
+
+        # 이 요청에만 쓸 모델(metadata.model_ticket — 서명된 표, core/llm/model_ticket.py). 표가 없으면 LLM_MODEL. 표가 맞지 않으면
+        # 아무 일도 하기 전에 여기서 끝난다: 기본 모델로 조용히 돌리지 않는다.
+        _request_model = model_from_metadata(
+            metadata,
+            user=str(extras.get("user_uid") or row.get("user_id") or "").strip(),
+            tenant=tenant_id,
+            conv=context_id,
+        )
+        set_request_model(_request_model)
+        if _request_model:
+            logger.info("이 요청의 모델: %s | room=%s", _request_model, context_id)
 
         agents = extras.get("agents", [])
         # 서브프로세스/액티비티 능력치 폴백(아래 `if not _has_directly_assigned_agents:`)은
