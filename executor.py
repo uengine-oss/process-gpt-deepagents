@@ -31,6 +31,7 @@ from typing_extensions import override
 from core.agents.agent import build_agent, resolve_skill_sources
 from core.agents.steering import SteeringMiddleware
 from core.agents.form_files import ATTACHED_PREFIX, stage_form_files
+from core.bpm.case_access import CaseViewer, reset_case_viewer, set_case_viewer, verified_person_id
 from core.bpm.tools import set_process_context
 from core.storage.checkpointer import (
     get_async_postgres_checkpointer,
@@ -48,6 +49,7 @@ from core.chat.hitl import (
 )
 from processgpt_agent_sdk.chat_registry import get_run_registry
 from processgpt_agent_sdk.chat_mode import persist_chat_to_db
+from processgpt_agent_sdk.context_api import REQUEST_KIND_CHAT
 from processgpt_agent_sdk.steering import (
     REASON_AWAITING_HUMAN_INPUT,
     SteerDirective,
@@ -1461,9 +1463,12 @@ class DeepAgentExecutor(AgentExecutor):
         tokens = (set_hidden_tools(frozenset()), set_hidden_servers(frozenset()), set_request_user_jwt(""))
         allowed = set_allowed(None, None)
         labels = set_llm_labels(())
+        # 건 조회 도구의 기준(_execute 가 정한다). 정하기 전에는 아무 건도 찾지 않는다
+        viewer = set_case_viewer(CaseViewer())
         try:
             return await self._execute(context, event_queue)
         finally:
+            reset_case_viewer(viewer)
             reset_llm_labels(labels)
             reset_allowed(allowed)
             reset_request_user_jwt(tokens[2])
@@ -1517,6 +1522,12 @@ class DeepAgentExecutor(AgentExecutor):
         _skill_tenant_id.set(tenant_id)
         _skill_user_id.set(str(extras.get("user_id") or row.get("user_id") or "").strip())
         set_process_context(root_proc_inst_id, current_workitem_id, current_proc_def_id)
+        # 건 조회 도구가 누구 기준으로 찾는지: 대화는 말을 건 사람(검증한 토큰의 사용자), 업무 단계
+        # 실행은 그 단계가 든 건. 채팅인지는 요청의 종류로 가린다 — 스트리밍을 끈 채팅에는 streamer 가 없다.
+        if extras.get("request_kind") == REQUEST_KIND_CHAT or extras.get("streamer") is not None:
+            set_case_viewer(CaseViewer(person_id=await asyncio.to_thread(verified_person_id, user_jwt)))
+        else:
+            set_case_viewer(CaseViewer(own_case_id=root_proc_inst_id))
         # 채팅 경로(ChatRequestContext)에서는 프론트가 보낸 run_state/human_response_answer 가
         # extras["metadata"] 안에 들어온다. worklist 경로는 extras 최상위/draft 에 둔다.
         # 두 위치를 모두 확인해 채팅에서도 HITL resume 이 트리거되게 한다.
