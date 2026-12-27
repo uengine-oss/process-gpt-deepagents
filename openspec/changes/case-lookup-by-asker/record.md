@@ -1,5 +1,6 @@
 # 기록 — case-lookup-by-asker
 
+- PR: https://github.com/uengine-oss/process-gpt-deepagents/pull/25
 - 가지: `feat/case-lookup-by-asker` (origin/master c605ead 에서)
 
 ## 한 일
@@ -29,3 +30,7 @@
 - 검증 · 2026-12-27 14:14 · 단계 A+B · 고칠 것 1 · 물을 것 0 → 곧바로 구현하는 change — 계획 검토 없이: 고칠 것은 구현자가 고치고, 물을 것은 오케스트레이터가 사용자에게 (verify.md)
 - 검증 · 2026-12-27 14:17 · 단계 A+B · 고칠 것 0 · 물을 것 1 → 곧바로 구현하는 change — 계획 검토 없이: 고칠 것은 구현자가 고치고, 물을 것은 오케스트레이터가 사용자에게 (verify.md)
 - 검증 · 2026-12-27 14:19 · 단계 A+B · 통과 (verify.md)
+
+## 검수 요청
+
+- 검수 요청 · 2026-12-27 14:22
