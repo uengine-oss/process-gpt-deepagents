@@ -23,8 +23,9 @@ import contextvars
 import re
 from typing import Any
 
-# feature · job · project · tenant · user · run(실행 하나의 비용 — Lite change raise-model-and-learn) 여섯 가지, 값은 id 나 정해진 낱말(쉼표 · 공백 · @ 없음)
-_TAG = re.compile(r"^(feature|job|project|tenant|user|run):[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# feature · job · project · tenant · user · run(실행 하나의 비용 — Lite change raise-model-and-learn) · pool(회사의 추가 사용량으로
+# 나간 호출 — `pool:extra`) 일곱 가지, 값은 id 나 정해진 낱말(쉼표 · 공백 · @ 없음)
+_TAG = re.compile(r"^(feature|job|project|tenant|user|run|pool):[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MAX_TAGS = 8
 
 _LABELS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("llm_labels", default=())
@@ -41,6 +42,11 @@ def labels_from_metadata(metadata: Any) -> tuple[str, ...]:
             if isinstance(t, str) and _TAG.match(t.strip()) and t.strip() not in tags:
                 tags.append(t.strip())
     return tuple(tags[:_MAX_TAGS])
+
+
+def merge_labels(*groups: tuple[str, ...]) -> tuple[str, ...]:
+    """머리(X-LLM-Tags)와 본문(metadata.llm_tags)으로 온 꼬리표를 하나로 — 같은 것은 한 번만."""
+    return tuple(dict.fromkeys(t for g in groups for t in g))[:_MAX_TAGS]
 
 
 def set_llm_labels(tags: tuple[str, ...] | list[str]) -> contextvars.Token:
