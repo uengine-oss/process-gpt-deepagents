@@ -25,6 +25,7 @@ from langchain_core.tools import tool
 from parsers import extract as _parse_document
 
 from .diff_summary import summarize_diff
+from ..llm.request_key import RequestKeyError, request_llm_key
 from ..sandbox.tenant_workspace import ensure_inside, tenant_workspace
 
 # 작업공간 볼륨 루트. 실제 작업공간은 테넌트마다 이 아래 `<tenant>/` 이고, 샌드박스의
@@ -1776,6 +1777,26 @@ def _validated_definition_defects(target: Path) -> list:
     return []
 
 
+
+def _repair_llm(vp):
+    """정의를 고칠 때 부르는 모델 — async (messages, max_tokens) -> dict | None.
+
+    요청한 사람의 열쇠가 왔으면(core/llm/request_key.py) 에이전트와 같은 모델 · 같은 열쇠 · 같은 꼬리표로 부른다. 없으면 스킬 스크립트가
+    서버의 설정으로 고른다.
+    """
+    if request_llm_key() is None:
+        return vp._make_llm_call()
+
+    async def _call(messages, max_tokens):
+        from core.llm.model import _build_model
+
+        # 부르는 쪽이 자기 스레드에서 새 이벤트 루프로 돌린다 — 루프를 넘나드는 비동기 연결 대신 동기로 부른다
+        reply = _build_model().invoke(messages, max_completion_tokens=max_tokens)
+        return vp._extract_json(reply.text)
+
+    return _call
+
+
 @tool
 def validate_process_definition(path: str = ".bpmn/process-definition.json") -> str:
     """샌드박스의 프로세스 정의(elements[])를 **스키마+로직 검증**하고, 결함이 있으면 LLM 으로 **최대 2회 자동개선**한다.
@@ -1859,7 +1880,7 @@ def validate_process_definition(path: str = ".bpmn/process-definition.json") -> 
 
     _pv = ProcessValidator(llm_call=None, save_definition=None, engine_base_url="",
                            tenant_id=_current_tenant_id.get() or "localhost")
-    _llm = _vp._make_llm_call()
+    _llm = _repair_llm(_vp)
 
     def _check(pd_obj):
         # 1) 스키마 적합성(ProcessGPT 규격) 먼저 — 구조 자체가 깨졌으면 흐름 검사는 의미 없음.
@@ -1902,6 +1923,9 @@ def validate_process_definition(path: str = ".bpmn/process-definition.json") -> 
         try:
             improved = _asyncio.run(_llm([{"role": "system", "content": sys_msg},
                                           {"role": "user", "content": user_msg}], 8000))
+        except RequestKeyError:
+            # 요청의 열쇠가 한도 · 거절로 막혔다 — 고치지 못한 정의로 넘어가지 않고 이 일을 끝낸다
+            raise
         except Exception:
             improved = None
         if not isinstance(improved, dict):

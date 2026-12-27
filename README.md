@@ -273,7 +273,7 @@ Process GPT Lite 의 「더 높은 모델로」가 쓴다. 표의 꼴과 확인�
 
 ## 요청한 사람의 모델 열쇠(X-LLM-Key)
 
-채팅 요청(`/chat/stream`)의 머리에 LiteLLM 가상 키를 `X-LLM-Key` 로 보내면, 그 요청의 모델 호출(루트 · 서브에이전트 · 팀 고르기)이 모두 그 열쇠로 나간다
+채팅 요청(`/chat/stream`)의 머리에 LiteLLM 가상 키를 `X-LLM-Key` 로 보내면, 그 요청의 모델 호출(루트 · 서브에이전트 · 팀 고르기 · 프로세스 정의 고치기)이 모두 그 열쇠로 나간다
 (`core/llm/request_key.py`). 쓴 양과 한도가 그 사람과 회사의 것이 된다. 꼬리표는 `X-LLM-Tags`(쉼표로 이음)로 함께 보낼 수 있고, 본문의
 `metadata.llm_tags` 와 합쳐진다. Process GPT Lite 가 `PRO_LLM_KEYS=litellm` 일 때 두 머리를 보낸다.
 

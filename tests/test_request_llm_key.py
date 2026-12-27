@@ -160,6 +160,8 @@ async def test_the_key_lives_only_in_its_request():
 def test_header_and_body_tags_become_one_list():
     body = labels_from_metadata({"llm_tags": ["feature:chat", "user:u-1", "run:r-1"]})
     assert merge_labels(("feature:chat", "user:u-1", "pool:extra"), body) == ("feature:chat", "user:u-1", "pool:extra", "run:r-1")
+    head = tuple(f"project:p{i}" for i in range(6))
+    assert merge_labels(head, ("run:a", "run:b", "run:c")) == (*head, "run:a", "run:b")
 
 
 # --- 어느 열쇠로 어디로 나가나 --------------------------------------------------
@@ -423,6 +425,37 @@ async def test_choosing_a_team_uses_the_key_and_does_not_go_on_past_a_limit(prox
 
     await under(choose, [("X-LLM-Key", KIM)])
     assert bearer(proxy["seen"]) == ["kim"]
+
+
+@pytest.mark.parametrize("spent", [False, True])
+async def test_repairing_a_process_definition_uses_the_key(proxy, tmp_path, monkeypatch, spent):
+    """턴 끝에 프로세스 정의를 고치는 호출도 그 사람의 열쇠와 꼬리표로 나가고, 한도에 닿으면 삼키지 않는다."""
+    from core.llm.usage_tags import reset_llm_labels, set_llm_labels
+    from core.skills import tools
+    from tests.test_process_generation_validation import _valid_definition
+
+    good = _valid_definition()
+    broken = {**good, "elements": [e for e in good["elements"] if e["elementType"] != "Sequence"]}
+    path = tmp_path / "process-definition.json"
+    path.write_text(json.dumps(broken), encoding="utf-8")
+    monkeypatch.setattr(tools, "_resolve_ws_path", lambda _p: path)
+    proxy["answer"] = lambda body: (400, OVER) if spent else says(body, json.dumps(good))
+
+    async def repair():
+        token = set_llm_labels(("feature:chat", "user:u-1"))
+        try:
+            return json.loads(await asyncio.to_thread(tools.validate_process_definition.invoke, {"path": str(path)}))
+        finally:
+            reset_llm_labels(token)
+
+    async def ends():
+        with pytest.raises(BudgetExceededError):
+            await repair()
+
+    out, _ = await under(ends if spent else repair, [("X-LLM-Key", KIM)])
+    assert spent or (out["repaired"] is True and out["iterations"] >= 1)
+    assert proxy["seen"] and set(bearer(proxy["seen"])) == {"kim"}
+    assert proxy["seen"][0]["headers"]["x-litellm-tags"] == "feature:chat,user:u-1"
 
 
 async def test_other_paths_do_not_read_the_key():

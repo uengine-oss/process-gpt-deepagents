@@ -2903,6 +2903,8 @@ class DeepAgentExecutor(AgentExecutor):
                                 )
                                 raw_text = (agent_text + "\n\n" if agent_text else "") + ui_t("process_created", _ui_lang)
                             raw_text += identified_notes
+                except RequestKeyError:
+                    raise  # 정의를 고치는 모델 호출이 한도 · 거절로 막혔다 — 이 턴을 그 까닭으로 끝낸다
                 except Exception:
                     logger.exception("auto-complete 실패")
                     complete_called = True
