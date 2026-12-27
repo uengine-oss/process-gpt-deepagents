@@ -72,3 +72,13 @@ def chat_actor(user_jwt: Optional[str], tenant_id: str, *, said_id: Any = "", sa
         email = email or str(member.get("email") or "").strip()
         name = name or str(member.get("username") or "").strip()
     return Actor(person_id, email, name)
+
+
+def request_actor(user_id: str, tenant_id: str) -> Actor:
+    """HTTP 요청의 사용자. user_id 는 라우트 가드가 토큰에서 확인한 값(request_user_id)이고, 이름과 메일은 회사 사용자 정보다."""
+    person_id = str(user_id or "").strip()
+    if not person_id:
+        return Actor()
+    member = _member(tenant_id, person_id)
+    email = str(member.get("email") or "").strip()
+    return Actor(person_id, email, str(member.get("username") or "").strip() or email)

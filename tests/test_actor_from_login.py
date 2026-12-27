@@ -263,3 +263,47 @@ async def test_other_tools_and_step_runs_keep_their_arguments():
     tool, got = _remote(("user_jwt", "user_uid"))
     await mcp_mod.inject_user_credentials(tool, "jwt", {}).ainvoke({"user_uid": AGENT})
     assert got == [{"user_uid": AGENT, "user_jwt": "jwt"}]
+
+
+# --- 스킬 파일의 커밋 작성자 · 병합 요청의 요청자 ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("member, name, email", [
+    ({"username": "아나", "email": "ana@example.com"}, "아나", "ana@example.com"),
+    ({"username": "", "email": "ana@example.com"}, "ana@example.com", "ana@example.com"),
+    ({}, "", ""),
+])
+@pytest.mark.parametrize("method, path, git_call", [
+    ("POST", "/skills/s1/commit", "update_file"),
+    ("DELETE", "/skills/s1/files/SKILL.md", "delete_file"),
+])
+def test_the_requester_of_a_skill_change_is_the_login(monkeypatch, method, path, git_call, member, name, email):
+    from unittest.mock import MagicMock
+
+    from conftest import TEST_USER_ID
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from core import identity
+    from core.api import skills_router
+
+    git = MagicMock(username="owner")
+    git.detect_default_branch.return_value = "main"
+    git.list_branches.return_value = [{"name": "main"}]
+    git.create_pull_request.return_value = {"number": 1, "html_url": "http://git/1"}
+    git.update_file.return_value = git.delete_file.return_value = {"sha": "c"}
+    git.get_repo_html_url.return_value = "http://git"
+    recorded, asked = [], []
+    monkeypatch.setattr(skills_router, "_get_provider", lambda _t: git)
+    monkeypatch.setattr(skills_router, "_record_resource_pr_sync", lambda **k: (recorded.append(k), ""))
+    monkeypatch.setattr(identity, "_member", lambda *a: asked.append(a) or member)
+
+    answer = TestClient(Starlette(routes=skills_router.routes)).request(method, path, json={
+        "tenant_id": "t1", "file_path": "SKILL.md", "content": "x", "requester_id": "someone-else",
+        "requester_name": "다른 이름", "author_name": "다른 이름", "author_email": "other@example.com",
+    })
+
+    assert answer.status_code == 200 and answer.json()["pr_recorded"] is True
+    assert asked == [("t1", TEST_USER_ID)]
+    assert (recorded[0]["requester_id"], recorded[0]["requester_name"]) == (TEST_USER_ID, name)
+    assert getattr(git, git_call).call_args.args[-2:] == (name or None, email or None)
