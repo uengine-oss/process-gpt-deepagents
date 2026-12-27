@@ -24,6 +24,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..llm.request_key import RequestKeyError
+
 logger = logging.getLogger(__name__)
 
 MAX_TEAM = 3
@@ -194,6 +196,9 @@ async def choose_team(
 
             model = _build_model()
         resp = await asyncio.wait_for(model.ainvoke(prompt), timeout=SELECT_TIMEOUT_SECONDS)
+    except RequestKeyError:
+        # 요청의 열쇠가 한도 · 거절로 막혔다 — 혼자 진행하지 않고 이 일을 끝낸다
+        raise
     except Exception:
         logger.warning("팀 구성: 선택 호출 실패 — 혼자 진행 | tenant_id=%s", tenant_id, exc_info=True)
         return TeamChoice(candidates=len(candidates))

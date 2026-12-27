@@ -83,14 +83,15 @@ def request_header_tags() -> tuple[str, ...]:
 class LLMKeyMiddleware:
     """머리의 열쇠와 꼬리표를 이 요청의 문맥에 둔다. 순수 ASGI — 핸들러가 띄우는 실행 task 가 이 문맥을 물려받는다.
 
-    맨 바깥에 건다. SDK 의 넘겨주기(chat_owner)는 요청 머리를 그대로 옮기므로, 대화를 맡은 다른 파드도 같은 열쇠를 받는다.
+    채팅을 시작하는 경로(paths)에만 건다. 다른 경로는 열쇠를 읽지 않는다. 맨 바깥에 건다. SDK 의 넘겨주기(chat_owner)는 요청 머리를 그대로 옮기므로, 대화를 맡은 다른 파드도 같은 열쇠를 받는다.
     """
 
-    def __init__(self, app) -> None:
+    def __init__(self, app, *, paths: tuple[str, ...] = ("/chat/stream",)) -> None:
         self.app = app
+        self.paths = frozenset(paths)
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http":
+        if scope.get("type") != "http" or scope.get("path") not in self.paths:
             await self.app(scope, receive, send)
             return
         headers = scope.get("headers") or []
@@ -115,8 +116,6 @@ class LLMKeyMiddleware:
 
 # LiteLLM 이 거절 글에 적는 꼴: 가린 열쇠(sk-...abcd)와 열쇠의 SHA-256
 _TRACES = re.compile(r"sk-[A-Za-z0-9_.*-]{3,}|\b[0-9a-f]{64}\b")
-_BUDGET = re.compile(r"\s*(Authentication Error, )?(Budget has been exceeded|ExceededBudget|ExceededTokenBudget)")
-_MODEL = re.compile(r"model_access_denied|not allowed to access model|can only access models")
 
 
 def _redact(value: Any, secret: str) -> Any:
@@ -131,16 +130,19 @@ def _redact(value: Any, secret: str) -> Any:
 
 
 def _own_error(e: Exception, secret: str) -> Exception:
-    """모델 호출의 오류 → 밖으로 내보낼 오류. 한도 · 거절은 정해진 문장으로 바꾸고, 나머지는 종류를 그대로 둔 채 열쇠만 지운다."""
+    """모델 호출의 오류 → 밖으로 내보낼 오류. 한도 · 거절은 정해진 문장으로 바꾸고, 나머지는 종류를 그대로 둔 채 열쇠만 지운다.
+
+    까닭은 LiteLLM 의 오류 종류(proxy/_types.py ProxyErrorTypes)와 상태 번호로만 가른다 — 글은 읽지 않는다.
+    """
     if isinstance(e, openai.APIError):
-        kind, message = str(e.type or ""), str(e.message or "")
-        status = getattr(e, "status_code", None)
-        if kind == "budget_exceeded" or (
-            _BUDGET.match(message) or _BUDGET.match(str((e.body or {}).get("message") or "") if isinstance(e.body, dict) else "")
-        ):
+        kind = str(e.type or "")
+        if kind == "budget_exceeded":
             return BudgetExceededError()
-        if status in (401, 403):
-            return ModelNotAllowedError() if _MODEL.search(f"{kind} {message}") else KeyRefusedError()
+        # key_ · team_ · user_ · org_ · project_model_access_denied
+        if kind.endswith("model_access_denied"):
+            return ModelNotAllowedError()
+        if getattr(e, "status_code", None) in (401, 403):
+            return KeyRefusedError()
     seen: set[int] = set()
     link: BaseException | None = e
     while link is not None and id(link) not in seen:

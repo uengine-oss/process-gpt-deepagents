@@ -1466,6 +1466,19 @@ class DeepAgentExecutor(AgentExecutor):
         model = set_request_model("")
         try:
             return await self._execute(context, event_queue)
+        except RequestKeyError as e:
+            # 에이전트를 만들기도 전에 요청의 열쇠를 쓸 수 없어 끝났다. 도는 중에 끝난 것(_execute)과 같은 꼴로 알린다.
+            streamer = ((context.get_context_data() or {}).get("extras") or {}).get("streamer")
+            if streamer is None:
+                raise
+            error_text = f"{type(e).__name__}: {e}"
+            try:
+                await _persist_chat_error_message(
+                    context, task_id=str(context.task_id), context_id=str(context.context_id), error_text=error_text)
+            except Exception:
+                logger.warning("오류 메시지 chats 저장 실패 | room_id=%s", context.context_id, exc_info=True)
+            await streamer.send_json({"type": "error", "content": error_text, "error": error_text, "code": e.code})
+            return None
         finally:
             reset_request_model(model)
             reset_llm_labels(labels)

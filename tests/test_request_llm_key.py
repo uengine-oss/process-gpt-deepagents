@@ -115,7 +115,7 @@ async def under(fn, headers):
     async def send(m):
         sent.append(m)
 
-    await LLMKeyMiddleware(app)({"type": "http", "headers": [(k.lower().encode(), v.encode()) for k, v in headers]}, None, send)
+    await LLMKeyMiddleware(app)({"type": "http", "path": "/chat/stream", "headers": [(k.lower().encode(), v.encode()) for k, v in headers]}, None, send)
     return out.get("value"), sent
 
 
@@ -342,13 +342,13 @@ def refusal(status, message, kind=None, code=None):
 @pytest.mark.parametrize("answer, kind", [
     ((400, OVER), BudgetExceededError),
     ((429, OVER), BudgetExceededError),
-    (refusal(400, f"Budget has been exceeded! Current cost: 2.0, Max budget: 1.0 {HASH}"), BudgetExceededError),
     (refusal(401, f"Authentication Error, Invalid proxy server token passed. Received API Key = sk-...im_, Key Hash (Token) ={HASH}",
              "token_not_found_in_db"), KeyRefusedError),
     (refusal(401, "key not allowed to access model. This key can only access models=['low']", "key_model_access_denied"), ModelNotAllowedError),
     (refusal(403, "team not allowed to access model", "team_model_access_denied"), ModelNotAllowedError),
     (refusal(429, f"Rate limit exceeded for api_key: {HASH}. Limit type: requests"), openai.RateLimitError),
     (refusal(400, f"This model's maximum context length is 10. {KIM}", code="context_length_exceeded"), openai.BadRequestError),
+    (refusal(401, "글에 key_model_access_denied 가 있어도 종류로만 본다", "auth_error"), KeyRefusedError),
     (refusal(400, f"messages: budget_exceeded 라는 낱말을 설명해 줘 {KIM}"), openai.BadRequestError),
     (refusal(500, f"Internal server error {HASH}"), openai.InternalServerError),
 ])
@@ -404,6 +404,35 @@ async def test_too_long_is_still_known_as_too_long(proxy):
         return True
 
     assert (await under(ask, [("X-LLM-Key", KIM)]))[0]
+
+
+async def test_choosing_a_team_uses_the_key_and_does_not_go_on_past_a_limit(proxy, monkeypatch):
+    from core.agents import team
+
+    async def directory(_t):
+        return []
+
+    monkeypatch.setattr(team, "auto_team_enabled", lambda: True)
+    monkeypatch.setattr(team, "load_agent_directory", directory)
+    monkeypatch.setattr(team, "team_candidates", lambda _d: [{"id": "a", "username": "a", "goal": "g"}])
+    proxy["answer"] = lambda _b: (400, OVER)
+
+    async def choose():
+        with pytest.raises(BudgetExceededError):
+            await team.choose_team(tenant_id="acme", activity_name="n", instruction="i")
+
+    await under(choose, [("X-LLM-Key", KIM)])
+    assert bearer(proxy["seen"]) == ["kim"]
+
+
+async def test_other_paths_do_not_read_the_key():
+    seen = []
+
+    async def app(_s, _r, _send):
+        seen.append(request_llm_key())
+
+    await LLMKeyMiddleware(app)({"type": "http", "path": "/skills/x", "headers": [(b"x-llm-key", KIM.encode())]}, None, None)
+    assert seen == [None]
 
 
 async def test_a_subagent_with_its_own_model_uses_the_model_of_the_request():
@@ -518,3 +547,13 @@ async def test_the_executor_tells_the_reason_and_keeps_the_work(monkeypatch):
     assert kept[-1]["partial_text"] == "여기까지 했어요" and synced == ["c-1"]
     event = await run(RuntimeError("다른 까닭"))
     assert "code" not in event and synced == ["c-1"]
+
+    # 에이전트를 만들 때 끝나도(모델 프록시가 없는 서버) 같은 꼴로 알리고 저장한다
+    async def refuse(*_a, **_k):
+        raise KeyNotUsableError()
+
+    monkeypatch.setattr(executor, "build_agent", refuse)
+    ctx = ChatRequestContext(ChatRequest(message="hi", conversation_id="c-2", tenant_id="acme", user_uid="u-1"), streamer=Streamer())
+    await executor.DeepAgentExecutor().execute(ctx, Queue())
+    assert sent[-1]["type"] == "error" and sent[-1]["code"] == "llm_key_refused"
+    assert "KeyNotUsableError" in kept[-1]["error_text"]
