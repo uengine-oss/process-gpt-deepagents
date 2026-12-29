@@ -86,11 +86,16 @@ class ToolTrackingCallback(AsyncCallbackHandler):
             except Exception:
                 pass
 
+        # MCP 도구가 스스로 밝힌 읽기 전용 표시(annotations.readOnlyHint — langchain-mcp-adapters 가 tool.metadata 에 담는다).
+        # 밝히지 않은 도구는 싣지 않는다: 클라이언트가 모르는 것으로 본다.
+        hint = (kwargs.get("metadata") or {}).get("readOnlyHint")
+
         await self._emit({
             "type": "tool_start",
             "tool": tool_name,
             "input": _safe_preview(args) if args else None,
             "connectors": list(servers or []),
+            **({"read_only": hint} if isinstance(hint, bool) else {}),
         })
 
         if servers:
