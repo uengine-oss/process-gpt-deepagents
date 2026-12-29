@@ -7,6 +7,7 @@ from deepagents import SubAgent
 
 from .tool_retry import build_tool_retry_middleware
 from ..llm.mcp import _load_mcp_tools_grouped
+from ..llm.request_key import request_llm_key
 from ..skills.skills import FilteredSkillsMiddleware, _get_skills
 from ..skills.git_providers.factory import get_provider as _get_git_provider
 
@@ -148,7 +149,11 @@ async def _build_subagents(
         if extra_middleware:
             subagent["middleware"] = extra_middleware
         if model := agent.get("model"):
-            subagent["model"] = model
+            if request_llm_key() is None:
+                subagent["model"] = model
+            else:
+                # 이름으로 정한 모델은 서버의 열쇠로 따로 만들어진다. 요청한 사람의 열쇠로 도는 일은 루트와 같은 모델을 쓴다.
+                logger.info("서브에이전트 '%s': 요청의 열쇠로 돌아 지정 모델 대신 이 요청의 모델을 쓴다", name)
 
         subagents.append(subagent)
 

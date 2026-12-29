@@ -3,7 +3,20 @@
 import os
 import uuid
 
+import dotenv
 import pytest
+
+# 시험은 공용 DB 에 닿지 않는다. SDK 는 불러올 때 상위 폴더의 .env 까지 찾아 읽으므로, 어떤 모듈도 불러오기 전에
+# 그 읽기를 끄고 접속 정보를 닿지 않는 주소로 고정한다. 셸에 이미 있던 값도 덮어쓴다.
+# 실제 PostgREST 로 도는 시험은 자기 컨테이너 주소를 CASE_LOOKUP_POSTGREST_URL 로 따로 받는다.
+UNREACHABLE = "http://127.0.0.1:9"
+dotenv.load_dotenv = dotenv.main.load_dotenv = lambda *_a, **_k: False
+os.environ.update({
+    "SUPABASE_URL": UNREACHABLE, "SUPABASE_KEY_URL": UNREACHABLE,
+    "SUPABASE_KEY": "x", "SERVICE_ROLE_KEY": "x", "SUPABASE_ANON_KEY": "x",
+    "DB_HOST": "", "DB_PORT": "", "DB_USER": "", "DB_PASSWORD": "", "DB_NAME": "",
+    "REDIS_URL": "",
+})
 
 
 def pytest_configure(config):

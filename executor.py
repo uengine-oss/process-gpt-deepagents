@@ -102,7 +102,9 @@ from core.llm.mcp import (
     set_hidden_tools,
     set_request_user_jwt,
 )
-from core.llm.usage_tags import labels_from_metadata, reset_llm_labels, set_llm_labels
+from core.llm.model_ticket import model_from_metadata, reset_request_model, set_request_model
+from core.llm.request_key import RequestKeyError, request_header_tags
+from core.llm.usage_tags import labels_from_metadata, merge_labels, reset_llm_labels, set_llm_labels
 from core.skills.git_skill_fetcher import prefetch_git_skills
 from core.skills.local_system_skills import seed_local_system_skills
 from core.skills.skills import add_skill_reload_inputs, resolve_slash_skill
@@ -1459,16 +1461,31 @@ class DeepAgentExecutor(AgentExecutor):
 
     @override
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> dict | None:
-        # 요청마다 정하는 값(허용 · 숨길 도구와 서버, 도구에 채울 사용자 토큰, 모델 호출의 사용량 꼬리표)은 이 요청이 끝나면 되돌린다
+        # 요청마다 정하는 값(허용 · 숨길 도구와 서버, 도구에 채울 사용자 토큰, 모델 호출의 사용량 꼬리표와 모델)은 이 요청이 끝나면 되돌린다
         tokens = (set_hidden_tools(frozenset()), set_hidden_servers(frozenset()), set_request_user_jwt(""))
         allowed = set_allowed(None, None)
         labels = set_llm_labels(())
+        model = set_request_model("")
         # 건 조회 도구의 기준(_execute 가 정한다). 정하기 전에는 아무 건도 찾지 않는다
         viewer = set_case_viewer(CaseViewer())
         try:
             return await self._execute(context, event_queue)
+        except RequestKeyError as e:
+            # 에이전트를 만들기도 전에 요청의 열쇠를 쓸 수 없어 끝났다. 도는 중에 끝난 것(_execute)과 같은 꼴로 알린다.
+            streamer = ((context.get_context_data() or {}).get("extras") or {}).get("streamer")
+            if streamer is None:
+                raise
+            error_text = f"{type(e).__name__}: {e}"
+            try:
+                await _persist_chat_error_message(
+                    context, task_id=str(context.task_id), context_id=str(context.context_id), error_text=error_text)
+            except Exception:
+                logger.warning("오류 메시지 chats 저장 실패 | room_id=%s", context.context_id, exc_info=True)
+            await streamer.send_json({"type": "error", "content": error_text, "error": error_text, "code": e.code})
+            return None
         finally:
             reset_case_viewer(viewer)
+            reset_request_model(model)
             reset_llm_labels(labels)
             reset_allowed(allowed)
             reset_request_user_jwt(tokens[2])
@@ -1532,6 +1549,18 @@ class DeepAgentExecutor(AgentExecutor):
         # extras["metadata"] 안에 들어온다. worklist 경로는 extras 최상위/draft 에 둔다.
         # 두 위치를 모두 확인해 채팅에서도 HITL resume 이 트리거되게 한다.
         metadata = extras.get("metadata", {}) if isinstance(extras.get("metadata"), dict) else {}
+
+        # 이 요청에만 쓸 모델(metadata.model_ticket — 서명된 표, core/llm/model_ticket.py). 표가 없으면 LLM_MODEL. 표가 맞지 않으면
+        # 아무 일도 하기 전에 여기서 끝난다: 기본 모델로 조용히 돌리지 않는다.
+        _request_model = model_from_metadata(
+            metadata,
+            user=str(extras.get("user_uid") or row.get("user_id") or "").strip(),
+            tenant=tenant_id,
+            conv=context_id,
+        )
+        set_request_model(_request_model)
+        if _request_model:
+            logger.info("이 요청의 모델: %s | room=%s", _request_model, context_id)
 
         agents = extras.get("agents", [])
         # 서브프로세스/액티비티 능력치 폴백(아래 `if not _has_directly_assigned_agents:`)은
@@ -1699,7 +1728,8 @@ class DeepAgentExecutor(AgentExecutor):
         set_hidden_servers(_hidden_servers)
         # 이 요청의 LiteLLM 사용량 꼬리표(metadata.llm_tags — 사람은 user:<id> 꼬리표, Lite change llm-usage-tags): 아래에서 만드는
         # 모델(루트 · 서브에이전트 · 팀 고르기)의 머리에 실린다(core/llm/usage_tags.py · core/llm/model.py)
-        set_llm_labels(labels_from_metadata(metadata))
+        # 머리(X-LLM-Tags)로 온 꼬리표도 함께 — 추가 사용량으로 나간 일의 pool:extra 는 머리에만 있다(core/llm/request_key.py)
+        set_llm_labels(merge_labels(request_header_tags(), labels_from_metadata(metadata)))
         if _hidden_tools or _hidden_servers:
             logger.info("이 요청에서 숨길 MCP 도구: %s · 서버: %s | room=%s", sorted(_hidden_tools), sorted(_hidden_servers), context_id)
         # 이 요청에서 쓸 도구만(metadata.allowed_tool_servers · allowed_tools): 하나라도 목록이면 그 턴의 도구는 허용한 MCP
@@ -2884,6 +2914,8 @@ class DeepAgentExecutor(AgentExecutor):
                                 )
                                 raw_text = (agent_text + "\n\n" if agent_text else "") + ui_t("process_created", _ui_lang)
                             raw_text += identified_notes
+                except RequestKeyError:
+                    raise  # 정의를 고치는 모델 호출이 한도 · 거절로 막혔다 — 이 턴을 그 까닭으로 끝낸다
                 except Exception:
                     logger.exception("auto-complete 실패")
                     complete_called = True
@@ -3065,11 +3097,20 @@ class DeepAgentExecutor(AgentExecutor):
                         "오류 메시지 chats 저장 실패 | room_id=%s", chat_room_id, exc_info=True
                     )
 
+            # 한도에 닿아 멈춘 일은 만든 파일을 남긴다 — 이어서 하는 턴이 다른 파드에서 돌아도 읽을 수 있게 성공한 턴처럼 올린다.
+            if isinstance(e, RequestKeyError) and is_chat and chat_room_id and tenant_id:
+                try:
+                    await _sync_room_workspace(tenant_id, chat_room_id, worktree_state, room_files_before)
+                except Exception:
+                    logger.warning("워크스페이스 동기화 실패(무시) | room_id=%s", chat_room_id, exc_info=True)
+
             # 채팅: error 타입으로 보내야 drain_sse_queue 가 스트림을 종료하고
             # 프론트 onError 가 발동해 오류를 화면에 표시한다(무한 "생각 중..." 방지).
             if streamer:
+                # 요청의 열쇠로 모델을 쓸 수 없어 끝났으면(한도 · 거절) 까닭의 이름을 함께 — 다른 오류와 구분한다
+                _code = {"code": e.code} if isinstance(e, RequestKeyError) else {}
                 await streamer.send_json(
-                    {"type": "error", "content": error_text, "error": error_text}
+                    {"type": "error", "content": error_text, "error": error_text, **_code}
                 )
 
         return None
