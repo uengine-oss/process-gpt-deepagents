@@ -138,6 +138,20 @@ def mark_mcp_server(tool: Any, server: str) -> Any:
     return tool
 
 
+def use_local_case_tools(tools: list) -> list:
+    """건 조회 도구(core/bpm/tools.py CASE_LOOKUP_TOOLS)는 어느 서버가 주든 이 서비스의 것으로 바꾼다.
+
+    채팅 루트는 같은 이름의 MCP 도구를 빼지만 업무 지정 · 에이전트 프로필 · 서브에이전트의 도구에는 남는다. 거기서도
+    건을 찾는 기준(core/bpm/case_access.py)이 같도록 자리만 지키고 도구를 바꾼다. 표시(metadata)를 따로 적으므로 사본을 쓴다.
+    """
+    from core.bpm.tools import CASE_LOOKUP_TOOLS
+
+    return [
+        CASE_LOOKUP_TOOLS[name].model_copy() if (name := getattr(t, "name", "")) in CASE_LOOKUP_TOOLS else t
+        for t in tools
+    ]
+
+
 def mcp_server_of(tool: Any) -> str | None:
     """도구가 온 MCP 서버 이름(mark_mcp_server 가 적은 것). 에이전트 기본 도구는 None."""
     meta = getattr(tool, "metadata", None)
@@ -346,7 +360,7 @@ async def _load_mcp_tools_grouped(
                 tools = [t for t in tools if is_hidden_name(getattr(t, "name", ""), allow[1])]
                 if len(tools) != before:
                     logger.info("MCP 도구 요청의 허용 목록에 없음: %d개 (server=%s)", before - len(tools), name)
-            tools = [mark_mcp_server(t, name) for t in tools]
+            tools = [mark_mcp_server(t, name) for t in use_local_case_tools(tools)]
             jwt = _REQUEST_USER_JWT.get()
             if jwt:
                 tools = [inject_user_credentials(t, jwt) for t in tools]
@@ -414,6 +428,7 @@ _LOCAL_BPM_TOOLS = frozenset({
     "get_form_fields",
     "get_instance_list",
     "get_todolist",
+    "get_related_workitem_outputs",
     "get_organization",
 })
 
