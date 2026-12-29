@@ -31,7 +31,9 @@ from typing_extensions import override
 from core.agents.agent import build_agent, resolve_skill_sources
 from core.agents.steering import SteeringMiddleware
 from core.agents.form_files import ATTACHED_PREFIX, stage_form_files
+from core.bpm.case_access import CaseViewer, reset_case_viewer, set_case_viewer
 from core.bpm.tools import set_process_context
+from core.identity import chat_actor
 from core.storage.checkpointer import (
     get_async_postgres_checkpointer,
     get_shared_memory_checkpointer,
@@ -48,6 +50,7 @@ from core.chat.hitl import (
 )
 from processgpt_agent_sdk.chat_registry import get_run_registry
 from processgpt_agent_sdk.chat_mode import persist_chat_to_db
+from processgpt_agent_sdk.context_api import REQUEST_KIND_CHAT
 from processgpt_agent_sdk.steering import (
     REASON_AWAITING_HUMAN_INPUT,
     SteerDirective,
@@ -93,11 +96,13 @@ from core.llm.mcp import (
     reset_allowed,
     reset_hidden_servers,
     reset_hidden_tools,
+    reset_request_person,
     reset_request_user_jwt,
     resolve_user_placeholders,
     set_allowed,
     set_hidden_servers,
     set_hidden_tools,
+    set_request_person,
     set_request_user_jwt,
 )
 from core.llm.model_ticket import model_from_metadata, reset_request_model, set_request_model
@@ -1464,6 +1469,9 @@ class DeepAgentExecutor(AgentExecutor):
         allowed = set_allowed(None, None)
         labels = set_llm_labels(())
         model = set_request_model("")
+        # 건 조회 도구의 기준(_execute 가 정한다). 정하기 전에는 아무 건도 찾지 않는다
+        viewer = set_case_viewer(CaseViewer())
+        person = set_request_person({})
         try:
             return await self._execute(context, event_queue)
         except RequestKeyError as e:
@@ -1480,6 +1488,8 @@ class DeepAgentExecutor(AgentExecutor):
             await streamer.send_json({"type": "error", "content": error_text, "error": error_text, "code": e.code})
             return None
         finally:
+            reset_request_person(person)
+            reset_case_viewer(viewer)
             reset_request_model(model)
             reset_llm_labels(labels)
             reset_allowed(allowed)
@@ -1515,10 +1525,23 @@ class DeepAgentExecutor(AgentExecutor):
         user_jwt = extras.get("user_jwt")
         user_email = extras.get("user_email")
         user_name = extras.get("user_name")
-        if not (user_email or user_name):
+        # 이 일을 하는 사람(프로세스 시작 · 스킬 등록 · 건 조회가 함께 쓴다). 대화는 로그인으로 확인한 사람이고
+        # (core/identity.py), 업무 단계 실행은 그 단계의 담당이다. 채팅인지는 요청의 종류로 가린다 — 스트리밍을
+        # 끈 채팅에는 streamer 가 없다.
+        actor_id = str(extras.get("user_id") or row.get("user_id") or "").strip()
+        from_chat = extras.get("request_kind") == REQUEST_KIND_CHAT or extras.get("streamer") is not None
+        if from_chat:
+            actor = await asyncio.to_thread(
+                chat_actor, user_jwt, tenant_id, said_id=extras.get("user_uid") or actor_id, said_name=user_name
+            )
+            actor_id, user_email, user_name = actor.id, actor.email, actor.name
+            if not actor_id:
+                user_jwt = ""  # 확인하지 못한 토큰은 도구에 넘기지 않는다
+            set_request_person({"user_uid": actor.id, "user_email": actor.email, "username": actor.name})
+        elif not (user_email or user_name):
             # process/worklist 모드는 SDK 컨텍스트가 user_email/user_name 을 채우지 않는다.
             # 대신 workitem 담당자 목록(extras["users"])에서 조회해 채운다.
-            _uid = str(extras.get("user_id") or row.get("user_id") or "").split(",")[0].strip()
+            _uid = actor_id.split(",")[0].strip()
             for _u in (extras.get("users") or []):
                 if not isinstance(_u, dict):
                     continue
@@ -1532,8 +1555,10 @@ class DeepAgentExecutor(AgentExecutor):
         _clear_awaiting_human(context_id)
 
         _skill_tenant_id.set(tenant_id)
-        _skill_user_id.set(str(extras.get("user_id") or row.get("user_id") or "").strip())
+        _skill_user_id.set(actor_id)
         set_process_context(root_proc_inst_id, current_workitem_id, current_proc_def_id)
+        # 건 조회 도구가 누구 기준으로 찾는지: 대화는 말을 건 사람, 업무 단계 실행은 그 단계가 든 건.
+        set_case_viewer(CaseViewer(person_id=actor_id) if from_chat else CaseViewer(own_case_id=root_proc_inst_id))
         # 채팅 경로(ChatRequestContext)에서는 프론트가 보낸 run_state/human_response_answer 가
         # extras["metadata"] 안에 들어온다. worklist 경로는 extras 최상위/draft 에 둔다.
         # 두 위치를 모두 확인해 채팅에서도 HITL resume 이 트리거되게 한다.
@@ -2340,7 +2365,7 @@ class DeepAgentExecutor(AgentExecutor):
                 "user_jwt": user_jwt,
                 "user_email": user_email,
                 "user_name": user_name,
-                "user_id": str(extras.get("user_id") or row.get("user_id") or "").strip(),
+                "user_id": actor_id,
             },
         )
 

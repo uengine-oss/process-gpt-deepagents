@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from langchain_core.tools import tool
 
+from core.bpm import case_access
 from core.bpm.process_start import (
     DUPLICATE_WINDOW_MINUTES,
     check_start_activity,
@@ -244,62 +245,99 @@ def get_form_fields(form_key: str) -> str:
 # ---------------------------------------------------------------------------
 # 5. get_instance_list
 # ---------------------------------------------------------------------------
-@tool(parse_docstring=True)
-def get_instance_list(user_uid: str, process_id: Optional[str] = None) -> str:
-    """사용자 참여 프로세스 인스턴스 목록을 조회한다.
+#: 한 번에 돌려주는 건 수(시작이 최근인 것부터). 관리자는 회사의 모든 건이 대상이라 상한을 둔다.
+INSTANCE_LIST_MAX = 100
 
+_UNKNOWN_VIEWER = "누구 기준으로 건을 찾아야 하는지 확인할 수 없어 조회하지 않았습니다."
+_LOOKUP_FAILED = "건을 조회하지 못했습니다. 잠시 뒤 다시 시도하세요."
+
+
+@tool(parse_docstring=True)
+def get_instance_list(process_id: Optional[str] = None, mine_only: bool = False) -> str:
+    """지금 대화한 사람이 볼 수 있는 프로세스 인스턴스(건) 목록을 조회한다.
+
+    화면의 건 목록과 같은 기준이다(참여한 건 · 단계를 맡은 건, 회사 관리자는 모든 건). 사람은 시스템이
+    정하므로 지정하지 않는다. 업무 단계를 실행하는 중이면 그 단계가 든 건과 하위 건을 돌려준다.
     process_id를 주면 특정 프로세스로 필터링하며,
     반환된 proc_inst_id는 get_todolist 입력으로 사용한다.
 
     Args:
-        user_uid: 사용자 UID (get_current_user로 조회).
         process_id: 특정 프로세스로 필터링 (선택).
+        mine_only: 회사 관리자가 「내 건」을 물었을 때 true — 관리자 자신이 참여하거나 단계를 맡은 건만. 다른 사람에게는 차이가 없다.
     """
     tenant_id = _require_tenant_id()
+    viewer = case_access.current_viewer()
     try:
-        q = (
-            get_supabase()
-            .table("bpm_proc_inst")
-            .select("*")
-            .eq("tenant_id", tenant_id)
-            .contains("participants", [user_uid])
-        )
-        if process_id:
-            q = q.eq("proc_def_id", process_id)
-        resp = q.execute()
-        return _json(resp.data)
+        if viewer.person_id:
+            rows, more = case_access.list_person_cases(
+                get_supabase(), tenant_id, viewer.person_id,
+                process_id=process_id, limit=INSTANCE_LIST_MAX, mine_only=mine_only,
+            )
+            if more:
+                return _json({
+                    "instances": rows,
+                    "notice": f"건이 더 있을 수 있습니다. 최근 {len(rows)}건만 실었습니다. process_id 로 좁혀 다시 조회하세요.",
+                })
+            return _json(rows)
+        if viewer.own_case_id:
+            return _json(case_access.list_own_cases(
+                get_supabase(), tenant_id, viewer.own_case_id, process_id=process_id
+            ))
+        return _err(_UNKNOWN_VIEWER)
     except Exception as e:
         logger.error("[get_instance_list] %s", e)
-        return _err(str(e))
+        return _err(_LOOKUP_FAILED)
 
 
 # ---------------------------------------------------------------------------
 # 6. get_todolist
 # ---------------------------------------------------------------------------
+def _todos_of(tenant_id: str, column: str, ids: list[str]) -> list[dict]:
+    sb = get_supabase()
+    return case_access.read_all(
+        lambda: sb.table("todolist").select("*").eq("tenant_id", tenant_id).in_(column, ids).order("start_date").order("id")
+    )
+
+
 @tool(parse_docstring=True)
 def get_todolist(instance_ids: list[str]) -> str:
     """instance_ids의 활동 목록과 각 활동 output(실행 결과)을 조회한다.
 
-    실행 결과/진행 상태 확인의 최종 단계에서 사용한다.
+    실행 결과/진행 상태 확인의 최종 단계에서 사용한다. 하위 건의 활동도 함께 돌려준다.
+    지금 대화한 사람이 볼 수 있는 건만 나온다(get_instance_list 와 같은 기준). 업무 단계를 실행하는
+    중이면 그 단계가 든 건과 하위 건만 나온다.
 
     Args:
         instance_ids: 프로세스 인스턴스 ID 목록.
     """
     tenant_id = _require_tenant_id()
-    if not instance_ids:
+    ids = list(dict.fromkeys(str(i) for i in instance_ids or [] if i))
+    if not ids:
         return _err("instance_ids가 비어있습니다.")
+    viewer = case_access.current_viewer()
+    if not (viewer.person_id or viewer.own_case_id):
+        return _err(_UNKNOWN_VIEWER)
     try:
-        resp = (
-            get_supabase()
-            .table("todolist")
-            .select("*")
-            .eq("tenant_id", tenant_id)
-            .in_("root_proc_inst_id", instance_ids)
-            .order("start_date")
-            .execute()
-        )
+        # 루트로 찾은 것(하위 건 포함)에 건 자신으로 찾은 것을 더한다 — 하위 건의 id 를 받았거나 루트가 비어 있는 행.
+        by_id = {t.get("id"): t for t in _todos_of(tenant_id, "root_proc_inst_id", ids)}
+        by_id.update((t.get("id"), t) for t in _todos_of(tenant_id, "proc_inst_id", ids))
+        todos = sorted(by_id.values(), key=lambda t: (t.get("start_date") is None, str(t.get("start_date") or "")))
+
+        if viewer.person_id:
+            # 화면은 건마다 볼 수 있는지 정한다 — 하위 건의 단계도 그 하위 건을 볼 수 있을 때만 싣는다.
+            seen = case_access.visible_case_ids(
+                get_supabase(), tenant_id, viewer.person_id, [*ids, *(t.get("proc_inst_id") for t in todos)]
+            )
+            todos = [t for t in todos if t.get("proc_inst_id") in seen]
+        else:
+            todos = [t for t in todos if viewer.own_case_id in (t.get("root_proc_inst_id"), t.get("proc_inst_id"))]
+            seen = {viewer.own_case_id, *(t.get("proc_inst_id") for t in todos)}
+        missing = [i for i in ids if i not in seen]
+        if not todos and len(missing) == len(ids):
+            return _err("볼 수 있는 건을 찾지 못했습니다. get_instance_list 로 건을 먼저 확인하세요.")
+
         result: dict = {}
-        for todo in resp.data:
+        for todo in todos:
             def_id = todo.get("proc_def_id", "unknown")
             inst_id = todo.get("proc_inst_id", "unknown")
             if def_id not in result:
@@ -315,10 +353,12 @@ def get_todolist(instance_ids: list[str]) -> str:
                 "userId": todo.get("user_id"),
                 "output": todo.get("output"),
             })
+        if missing:
+            result["not_found_instance_ids"] = missing
         return _json(result)
     except Exception as e:
         logger.error("[get_todolist] %s", e)
-        return _err(str(e))
+        return _err(_LOOKUP_FAILED)
 
 
 # ---------------------------------------------------------------------------
@@ -337,20 +377,32 @@ def get_related_workitem_outputs() -> str:
     if not root_proc_inst_id:
         return _err("현재 워크아이템의 root_proc_inst_id를 확인할 수 없습니다.")
     tenant_id = _require_tenant_id()
+    viewer = case_access.current_viewer()
+    if not (viewer.person_id or viewer.own_case_id):
+        return _err(_UNKNOWN_VIEWER)
     current_workitem_id = _current_workitem_id.get()
     try:
-        q = (
-            get_supabase()
-            .table("todolist")
-            .select("*")
-            .eq("tenant_id", tenant_id)
-            .eq("root_proc_inst_id", root_proc_inst_id)
-            .not_.is_("output", "null")
-            .order("end_date", desc=True)
-        )
-        if current_workitem_id:
-            q = q.neq("id", current_workitem_id)
-        resp = q.execute()
+        sb = get_supabase()
+
+        def finished():
+            q = (
+                sb.table("todolist")
+                .select("*")
+                .eq("tenant_id", tenant_id)
+                .eq("root_proc_inst_id", root_proc_inst_id)
+                .not_.is_("output", "null")
+            )
+            if current_workitem_id:
+                q = q.neq("id", current_workitem_id)
+            return q.order("end_date", desc=True).order("id")
+
+        todos = case_access.read_all(finished)
+        if viewer.person_id:
+            # 건의 대화(대화 id = 건 id)에서 부른 것 — 업무 단계 실행이 아니므로 말을 건 사람 기준으로 싣는다.
+            seen = case_access.visible_case_ids(
+                sb, tenant_id, viewer.person_id, (t.get("proc_inst_id") for t in todos)
+            )
+            todos = [t for t in todos if t.get("proc_inst_id") in seen]
         activities = [
             {
                 "workitemId": todo.get("id"),
@@ -360,12 +412,12 @@ def get_related_workitem_outputs() -> str:
                 "endDate": todo.get("end_date"),
                 "output": todo.get("output"),
             }
-            for todo in resp.data
+            for todo in todos
         ]
         return _json(activities)
     except Exception as e:
         logger.error("[get_related_workitem_outputs] %s", e)
-        return _err(str(e))
+        return _err(_LOOKUP_FAILED)
 
 
 # ---------------------------------------------------------------------------
@@ -547,6 +599,11 @@ def execute_process(
 # ---------------------------------------------------------------------------
 # 도구 목록 export
 # ---------------------------------------------------------------------------
+#: 건을 찾는 도구. MCP 서버가 같은 이름으로 주는 것 대신 늘 이것을 쓴다(core/llm/mcp.py) — 어느 에이전트에서
+#: 부르든 같은 기준으로 찾는다.
+CASE_LOOKUP_TOOLS = {t.name: t for t in (get_instance_list, get_todolist, get_related_workitem_outputs)}
+
+
 def get_bpm_tools() -> list:
     return [
         get_current_user,

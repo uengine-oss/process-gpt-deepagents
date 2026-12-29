@@ -26,6 +26,8 @@ from processgpt_agent_sdk.tenant_auth import (
     tenant_guard,
 )
 
+from core.identity import request_actor
+
 logger = logging.getLogger(__name__)
 
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
@@ -524,13 +526,12 @@ async def commit_skill_file(request: Request) -> JSONResponse:
     content = body.get("content")
     message = body.get("message") or f"update {file_path}"
     branch = body.get("branch", "main")
-    author_name = body.get("author_name") or None
-    author_email = body.get("author_email") or None
-    requester_id = body.get("requester_id") or None
-    requester_name = body.get("requester_name") or author_name
 
     if not file_path or content is None:
         return JSONResponse({"error": "file_path and content are required"}, status_code=400)
+
+    # 커밋 작성자와 병합 요청의 요청자는 로그인한 사람이다(본문의 author_* · requester_* 는 쓰지 않는다)
+    person = await asyncio.to_thread(request_actor, request_user_id(request), tenant_id)
 
     try:
         provider = await asyncio.to_thread(_get_provider, tenant_id)
@@ -577,7 +578,7 @@ async def commit_skill_file(request: Request) -> JSONResponse:
     try:
         result = await asyncio.to_thread(
             provider.update_file, provider.username, skill_name, file_path, content, message, branch,
-            author_name, author_email,
+            person.name or None, person.email or None,
         )
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -607,8 +608,8 @@ async def commit_skill_file(request: Request) -> JSONResponse:
                 base_branch=default_branch,
                 title=message,
                 description=f"파일 변경: {file_path}",
-                requester_id=requester_id,
-                requester_name=requester_name,
+                requester_id=person.id,
+                requester_name=person.name,
                 git_pr_number=pr.get("number"),
                 git_pr_url=pr.get("html_url", ""),
                 git_repo_url=provider.get_repo_html_url(provider.username, skill_name),
@@ -1005,11 +1006,8 @@ async def delete_skill_file(request: Request) -> JSONResponse:
     tenant_id = request_tenant_id(request)
     message = body.get("message") or f"delete {file_path}"
     branch = body.get("branch", "main")
-    author_name = body.get("author_name") or None
-    author_email = body.get("author_email") or None
-    requester_id = body.get("requester_id") or None
-    requester_name = body.get("requester_name") or author_name
-
+    # 커밋 작성자와 병합 요청의 요청자는 로그인한 사람이다(본문의 author_* · requester_* 는 쓰지 않는다)
+    person = await asyncio.to_thread(request_actor, request_user_id(request), tenant_id)
 
     try:
         provider = await asyncio.to_thread(_get_provider, tenant_id)
@@ -1041,7 +1039,7 @@ async def delete_skill_file(request: Request) -> JSONResponse:
     try:
         result = await asyncio.to_thread(
             provider.delete_file, provider.username, skill_name, file_path, message, branch,
-            author_name, author_email,
+            person.name or None, person.email or None,
         )
     except FileNotFoundError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
@@ -1072,8 +1070,8 @@ async def delete_skill_file(request: Request) -> JSONResponse:
                 base_branch=default_branch,
                 title=message,
                 description=f"파일 삭제: {file_path}",
-                requester_id=requester_id,
-                requester_name=requester_name,
+                requester_id=person.id,
+                requester_name=person.name,
                 git_pr_number=pr.get("number"),
                 git_pr_url=pr.get("html_url", ""),
                 git_repo_url=provider.get_repo_html_url(provider.username, skill_name),
