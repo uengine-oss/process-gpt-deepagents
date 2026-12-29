@@ -23,6 +23,7 @@ def test_labels_from_metadata_keeps_ids_and_words_only():
                      "name:김철수", "feature:메일", "project:a,b", "tenant:kim@corp.com", "user:kim@corp.com", 3, ""],
     })
     assert tags == ("feature:chat", "job:schedule_run", f"project:{ROOM}", "tenant:uengine", f"user:{PERSON}")
+    assert labels_from_metadata({"llm_tags": [f"run:{ROOM}", "run:회의"]}) == (f"run:{ROOM}",)
     # 목록이 아니면 꼬리표 없음
     assert labels_from_metadata({"llm_tags": "feature:chat"}) == ()
     assert labels_from_metadata(None) == ()

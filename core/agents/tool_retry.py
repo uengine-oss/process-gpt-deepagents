@@ -5,6 +5,12 @@ from __future__ import annotations
 from langchain.agents.middleware import ToolRetryMiddleware
 from langgraph.errors import GraphBubbleUp
 
+from ..llm.request_key import RequestKeyError
+
+# 도구 실패가 아니라 그래프를 멈춰야 하는 예외. RequestKeyError 는 서브에이전트(task 도구)의 모델 호출이 한도 · 열쇠 때문에 끝난
+# 것이다 — 도구 결과로 바꾸면 까닭이 사라지고 서브에이전트가 한 번 더 돈다.
+_PASS_THROUGH = (GraphBubbleUp, RequestKeyError)
+
 
 def _is_retryable_tool_error(exc: Exception) -> bool:
     """LangGraph 제어 흐름 예외는 "도구 실패"가 아니므로 재시도 대상에서 뺀다.
@@ -14,7 +20,7 @@ def _is_retryable_tool_error(exc: Exception) -> bool:
     `ParentCommand`(서브그래프 → 부모 Command 전달)도 마찬가지다. 이 예외들이 재시도
     대상이 되면 도구가 한 번 더 호출되는 부작용까지 생긴다.
     """
-    return not isinstance(exc, GraphBubbleUp)
+    return not isinstance(exc, _PASS_THROUGH)
 
 
 class ControlFlowSafeToolRetryMiddleware(ToolRetryMiddleware):
@@ -30,7 +36,7 @@ class ControlFlowSafeToolRetryMiddleware(ToolRetryMiddleware):
     """
 
     def _handle_failure(self, tool_name, tool_call_id, exc, attempts_made):
-        if isinstance(exc, GraphBubbleUp):
+        if isinstance(exc, _PASS_THROUGH):
             raise exc
         return super()._handle_failure(tool_name, tool_call_id, exc, attempts_made)
 

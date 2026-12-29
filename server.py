@@ -26,6 +26,7 @@ from core.api.mcp_router import routes as mcp_routes
 from core.api.skills_router import routes as skills_routes
 from core.api.skill_tools_router import routes as skill_tools_routes
 from core.api.workspace_file import routes as workspace_file_routes
+from core.llm.request_key import LLMKeyMiddleware
 from core.skills.local_system_skills import seed_local_system_skills
 from core.storage.checkpointer import ensure_checkpointer_ready
 from executor import DeepAgentExecutor
@@ -52,25 +53,7 @@ PROCESS_POLLING = os.environ.get("DEEPAGENTS_PROCESS_POLLING", "true").strip().l
     "false", "0", "no",
 )
 
-async def main() -> None:
-    # DB_* 가 설정됐는데 체크포인트 저장소에 붙지 못하면 기동하지 않는다. 메모리
-    # 저장으로 뜨면 재개·사람 답변이 다른 파드에서 반영되지 않는다(조용한 고장).
-    await ensure_checkpointer_ready()
-
-    try:
-        synced = await asyncio.to_thread(seed_local_system_skills)
-        logger.info("local-system-skills: 기동 시 %d개 스킬 시딩", synced)
-    except Exception:
-        logger.exception("local-system-skills: 기동 시 시딩 실패, 번들 시스템 스킬 없이 계속 진행")
-
-    server = ProcessGPTAgentServer(
-        agent_executor=DeepAgentExecutor(),
-        agent_type=AGENT_TYPE,
-        # 본문 tenant_id 가 executor → _get_skills(tenant_id) → 컨테이너 스킬 마운트까지
-        # 그대로 흘러가므로 SDK 가드로 앞단에서 검증한다.
-        tenant_auth=True,
-    )
-
+def build_app(server: ProcessGPTAgentServer) -> Starlette:
     app = Starlette(routes=[
         *skills_routes,
     *skill_tools_routes,
@@ -95,6 +78,32 @@ async def main() -> None:
         # '이어서 작업'을 브랜치 위에서 돌릴지, 예전처럼 첨부로 넘길지 정한다.
         health_extra=lambda: {"agent_type": AGENT_TYPE, "worktree": True},
     )
+    # 요청한 사람의 모델 열쇠(X-LLM-Key · X-LLM-Tags — core/llm/request_key.py). 나중에 더한 것이 바깥이라, 넘겨주기와 테넌트
+    # 가드보다 먼저 꼴이 틀린 열쇠를 거절한다.
+    app.add_middleware(LLMKeyMiddleware)
+    return app
+
+
+async def main() -> None:
+    # DB_* 가 설정됐는데 체크포인트 저장소에 붙지 못하면 기동하지 않는다. 메모리
+    # 저장으로 뜨면 재개·사람 답변이 다른 파드에서 반영되지 않는다(조용한 고장).
+    await ensure_checkpointer_ready()
+
+    try:
+        synced = await asyncio.to_thread(seed_local_system_skills)
+        logger.info("local-system-skills: 기동 시 %d개 스킬 시딩", synced)
+    except Exception:
+        logger.exception("local-system-skills: 기동 시 시딩 실패, 번들 시스템 스킬 없이 계속 진행")
+
+    server = ProcessGPTAgentServer(
+        agent_executor=DeepAgentExecutor(),
+        agent_type=AGENT_TYPE,
+        # 본문 tenant_id 가 executor → _get_skills(tenant_id) → 컨테이너 스킬 마운트까지
+        # 그대로 흘러가므로 SDK 가드로 앞단에서 검증한다.
+        tenant_auth=True,
+    )
+
+    app = build_app(server)
 
     uvicorn_server = uvicorn.Server(
         uvicorn.Config(app, host=HOST, port=PORT, log_level="info")
